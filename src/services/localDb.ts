@@ -1,0 +1,350 @@
+import type { ERaporDatabase, SafeUser, UserAccount } from '../types';
+import { hashPassword, verifyPassword } from '../utils/crypto';
+import { createSeedDatabase } from './seedData';
+
+const IDB_NAME = 'erapor_pkbm_annur_db';
+const IDB_VERSION = 1;
+const IDB_STORE = 'kv';
+const DB_KEY = 'database_v1';
+const LOCAL_SESSION_KEY = 'erapor_local_session_v1';
+
+export interface StoredLocalSession {
+  userId: string;
+  academicYearId: string;
+  semesterId: string;
+  createdAt: number;
+}
+
+const SESSION_TTL_MS = 1000 * 60 * 60 * 24 * 7; // 7 days
+
+function openIdb(): Promise<IDBDatabase> {
+  return new Promise((resolve, reject) => {
+    const req = indexedDB.open(IDB_NAME, IDB_VERSION);
+    req.onupgradeneeded = () => {
+      const idb = req.result;
+      if (!idb.objectStoreNames.contains(IDB_STORE)) {
+        idb.createObjectStore(IDB_STORE);
+      }
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error || new Error('Gagal membuka IndexedDB.'));
+  });
+}
+
+async function idbGet<T>(key: string): Promise<T | null> {
+  try {
+    const idb = await openIdb();
+    return await new Promise<T | null>((resolve, reject) => {
+      const tx = idb.transaction(IDB_STORE, 'readonly');
+      const store = tx.objectStore(IDB_STORE);
+      const req = store.get(key);
+      req.onsuccess = () => resolve((req.result as T) ?? null);
+      req.onerror = () => reject(req.error);
+    });
+  } catch {
+    return null;
+  }
+}
+
+async function idbSet<T>(key: string, value: T): Promise<void> {
+  const idb = await openIdb();
+  await new Promise<void>((resolve, reject) => {
+    const tx = idb.transaction(IDB_STORE, 'readwrite');
+    const store = tx.objectStore(IDB_STORE);
+    const req = store.put(value, key);
+    req.onsuccess = () => resolve();
+    req.onerror = () => reject(req.error || new Error('Gagal menyimpan data ke IndexedDB.'));
+  });
+}
+
+export function stripUserSecrets(db: ERaporDatabase): ERaporDatabase {
+  const safeUsers = (db.users || []).map(({ passwordHash: _h, passwordSalt: _s, ...rest }) => rest);
+  return { ...db, users: safeUsers as UserAccount[] };
+}
+
+export async function readOrSeedLocalDb(): Promise<ERaporDatabase> {
+  let db = await idbGet<ERaporDatabase>(DB_KEY);
+  if (!db || !Array.isArray(db.users) || db.users.length === 0 || !db.institution_settings) {
+    db = await createSeedDatabase();
+    await idbSet(DB_KEY, db);
+  }
+  return db;
+}
+
+export async function writeLocalDb(db: ERaporDatabase): Promise<void> {
+  await idbSet(DB_KEY, db);
+}
+
+export function readLocalSession(): StoredLocalSession | null {
+  try {
+    const raw = window.localStorage.getItem(LOCAL_SESSION_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as StoredLocalSession;
+    if (!parsed?.userId || !parsed.createdAt) return null;
+    if (Date.now() - parsed.createdAt > SESSION_TTL_MS) {
+      window.localStorage.removeItem(LOCAL_SESSION_KEY);
+      return null;
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+export function writeLocalSession(session: StoredLocalSession): void {
+  try {
+    window.localStorage.setItem(LOCAL_SESSION_KEY, JSON.stringify(session));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function clearLocalSession(): void {
+  try {
+    window.localStorage.removeItem(LOCAL_SESSION_KEY);
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export async function localLogin(params: {
+  username: string;
+  password: string;
+  academicYearId: string;
+  semesterId: string;
+}): Promise<{ user: SafeUser; academicYearId: string; semesterId: string; database: ERaporDatabase }> {
+  const db = await readOrSeedLocalDb();
+  const cleanUsername = params.username.trim().toLowerCase();
+  const user = db.users.find((u) => String(u.username).toLowerCase() === cleanUsername);
+  if (!user || !user.isActive) {
+    throw new Error('Username atau password salah, atau akun tidak aktif.');
+  }
+  const ok =
+    user.passwordSalt && user.passwordHash
+      ? await verifyPassword(params.password, user.passwordSalt, user.passwordHash)
+      : false;
+  if (!ok) {
+    throw new Error('Username atau password salah.');
+  }
+  const activeYearId =
+    params.academicYearId && db.academic_years.some((y) => y.id === params.academicYearId)
+      ? params.academicYearId
+      : db.academic_years.find((y) => y.isActive)?.id || db.academic_years[0]?.id || '';
+  const activeSemId =
+    params.semesterId && db.semesters.some((s) => s.id === params.semesterId)
+      ? params.semesterId
+      : db.semesters.find((s) => s.isActive)?.id || db.semesters[0]?.id || '';
+
+  writeLocalSession({
+    userId: user.id,
+    academicYearId: activeYearId,
+    semesterId: activeSemId,
+    createdAt: Date.now(),
+  });
+
+  const { passwordHash: _h, passwordSalt: _s, ...safeUser } = user;
+  return {
+    user: safeUser,
+    academicYearId: activeYearId,
+    semesterId: activeSemId,
+    database: stripUserSecrets(db),
+  };
+}
+
+export async function localSaveCollection<K extends keyof ERaporDatabase>(
+  collectionName: K,
+  data: ERaporDatabase[K]
+): Promise<void> {
+  const sess = readLocalSession();
+  if (!sess) throw new Error('Silakan login terlebih dahulu.');
+  const db = await readOrSeedLocalDb();
+  const user = db.users.find((u) => u.id === sess.userId);
+  if (!user || !user.isActive) {
+    clearLocalSession();
+    throw new Error('Sesi berakhir atau akun tidak aktif.');
+  }
+  const operatorOnly = new Set([
+    'classes',
+    'subjects',
+    'teacher_assignments',
+    'academic_years',
+    'semesters',
+    'extracurricular',
+    'institution_settings',
+  ]);
+  if (operatorOnly.has(String(collectionName)) && user.role !== 'operator') {
+    throw new Error('Hanya Operator yang memiliki izin mengubah pengaturan ini.');
+  }
+  const nextDb = {
+    ...db,
+    [collectionName]: data,
+  };
+  await writeLocalDb(nextDb);
+}
+
+export async function localUpsertUser(
+  userInput: Partial<UserAccount> & {
+    id: string;
+    username: string;
+    fullName: string;
+    role: 'operator' | 'guru';
+  },
+  password?: string
+): Promise<SafeUser[]> {
+  const sess = readLocalSession();
+  if (!sess) throw new Error('Silakan login terlebih dahulu.');
+  const db = await readOrSeedLocalDb();
+  const actor = db.users.find((u) => u.id === sess.userId);
+  if (!actor || !actor.isActive || actor.role !== 'operator') {
+    throw new Error('Hanya Operator yang dapat mengelola akun pengguna.');
+  }
+  const cleanUsername = userInput.username.trim().toLowerCase();
+  const dup = db.users.find(
+    (u) => String(u.username).toLowerCase() === cleanUsername && u.id !== userInput.id
+  );
+  if (dup) {
+    throw new Error(`Username "${cleanUsername}" sudah digunakan.`);
+  }
+  const now = new Date().toISOString();
+  const idx = db.users.findIndex((u) => u.id === userInput.id);
+  const nextUsers = [...db.users];
+  if (idx === -1) {
+    if (!password || password.length < 6) {
+      throw new Error('Password awal minimal 6 karakter.');
+    }
+    const hashed = await hashPassword(password);
+    nextUsers.push({
+      id: userInput.id,
+      username: cleanUsername,
+      fullName: userInput.fullName.trim(),
+      nip: (userInput.nip || '-').trim(),
+      role: userInput.role === 'operator' ? 'operator' : 'guru',
+      isActive: Boolean(userInput.isActive ?? true),
+      phone: (userInput.phone || '').trim(),
+      homeroomClassId: (userInput.homeroomClassId || '').trim(),
+      passwordHash: hashed.hash,
+      passwordSalt: hashed.salt,
+      createdAt: now,
+      updatedAt: now,
+    });
+  } else {
+    const existing = nextUsers[idx];
+    let passwordHash = existing.passwordHash;
+    let passwordSalt = existing.passwordSalt;
+    if (password && password.length > 0) {
+      if (password.length < 6) {
+        throw new Error('Password baru minimal 6 karakter.');
+      }
+      const hashed = await hashPassword(password);
+      passwordHash = hashed.hash;
+      passwordSalt = hashed.salt;
+    }
+    nextUsers[idx] = {
+      ...existing,
+      username: cleanUsername,
+      fullName: userInput.fullName.trim(),
+      nip: (userInput.nip || '-').trim(),
+      role: userInput.role === 'operator' ? 'operator' : 'guru',
+      isActive: Boolean(userInput.isActive ?? true),
+      phone: (userInput.phone || '').trim(),
+      homeroomClassId: (userInput.homeroomClassId || '').trim(),
+      passwordHash,
+      passwordSalt,
+      updatedAt: now,
+    };
+  }
+  const nextDb = { ...db, users: nextUsers };
+  await writeLocalDb(nextDb);
+  return stripUserSecrets(nextDb).users as SafeUser[];
+}
+
+export async function localDeleteUser(userId: string): Promise<SafeUser[]> {
+  const sess = readLocalSession();
+  if (!sess) throw new Error('Silakan login terlebih dahulu.');
+  if (sess.userId === userId) {
+    throw new Error('Tidak dapat menghapus akun yang sedang aktif.');
+  }
+  const db = await readOrSeedLocalDb();
+  const actor = db.users.find((u) => u.id === sess.userId);
+  if (!actor || !actor.isActive || actor.role !== 'operator') {
+    throw new Error('Hanya Operator yang dapat menghapus akun.');
+  }
+  const nextDb = { ...db, users: db.users.filter((u) => u.id !== userId) };
+  await writeLocalDb(nextDb);
+  return stripUserSecrets(nextDb).users as SafeUser[];
+}
+
+export async function localChangePassword(params: {
+  currentPassword?: string;
+  newPassword: string;
+  userId?: string;
+}): Promise<void> {
+  const sess = readLocalSession();
+  if (!sess) throw new Error('Silakan login terlebih dahulu.');
+  const db = await readOrSeedLocalDb();
+  const actor = db.users.find((u) => u.id === sess.userId);
+  if (!actor || !actor.isActive) throw new Error('Sesi tidak valid.');
+  const targetId = params.userId || sess.userId;
+  if (targetId !== sess.userId && actor.role !== 'operator') {
+    throw new Error('Tidak memiliki hak akses mengubah password pengguna lain.');
+  }
+  if (params.newPassword.length < 6) {
+    throw new Error('Password baru minimal 6 karakter.');
+  }
+  const idx = db.users.findIndex((u) => u.id === targetId);
+  if (idx === -1) throw new Error('Pengguna tidak ditemukan.');
+  if (targetId === sess.userId) {
+    const u = db.users[idx];
+    const ok =
+      u.passwordSalt && u.passwordHash
+        ? await verifyPassword(params.currentPassword || '', u.passwordSalt, u.passwordHash)
+        : false;
+    if (!ok) throw new Error('Password lama tidak sesuai.');
+  }
+  const hashed = await hashPassword(params.newPassword);
+  const nextUsers = [...db.users];
+  nextUsers[idx] = {
+    ...nextUsers[idx],
+    passwordHash: hashed.hash,
+    passwordSalt: hashed.salt,
+    updatedAt: new Date().toISOString(),
+  };
+  await writeLocalDb({ ...db, users: nextUsers });
+}
+
+export async function localRestoreBackup(backup: Partial<ERaporDatabase>): Promise<ERaporDatabase> {
+  const sess = readLocalSession();
+  if (!sess) throw new Error('Silakan login terlebih dahulu.');
+  const current = await readOrSeedLocalDb();
+  const actor = current.users.find((u) => u.id === sess.userId);
+  if (!actor || !actor.isActive || actor.role !== 'operator') {
+    throw new Error('Hanya Operator yang dapat memulihkan backup data.');
+  }
+  if (!backup || !backup.institution_settings) {
+    throw new Error('File backup tidak valid.');
+  }
+  const mergedUsers: UserAccount[] = Array.isArray(backup.users)
+    ? await Promise.all(
+        backup.users.map(async (u) => {
+          const old = current.users.find((cu) => cu.id === u.id || cu.username === u.username);
+          if (old) {
+            return {
+              ...u,
+              passwordHash: u.passwordHash || old.passwordHash,
+              passwordSalt: u.passwordSalt || old.passwordSalt,
+            };
+          }
+          const hashed = await hashPassword('guru123');
+          return { ...u, passwordHash: hashed.hash, passwordSalt: hashed.salt };
+        })
+      )
+    : current.users;
+
+  const merged: ERaporDatabase = {
+    ...current,
+    ...backup,
+    users: mergedUsers,
+  };
+  await writeLocalDb(merged);
+  return stripUserSecrets(merged);
+}

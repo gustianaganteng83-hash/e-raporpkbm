@@ -873,7 +873,18 @@ const AccountSettingsPanel: React.FC<{
         <div className="bg-white border border-slate-200 rounded-md p-5 space-y-3">
           <h2 className="text-sm font-semibold text-slate-900">Sinkronisasi Firebase Cloud Firestore</h2>
           <p className="text-xs text-slate-600 leading-relaxed">
-            Mode penyimpanan aktif saat ini: <strong>{storageMode === 'firestore' ? 'Firebase Cloud Firestore' : 'Penyimpanan Server Persisten (siap disinkronkan ke Firestore)'}</strong>. Setelah metode <em>Email/Password</em> diaktifkan di Firebase Console (Authentication → Sign-in method), aktifkan opsi di bawah lalu login ulang agar sinkronisasi langsung ke Cloud Firestore berjalan.
+            Mode penyimpanan aktif saat ini:{' '}
+            <strong>
+              {storageMode === 'firestore'
+                ? 'Firebase Cloud Firestore'
+                : storageMode === 'local'
+                  ? 'Penyimpanan Browser Permanen (IndexedDB — Hosting Statis)'
+                  : 'Penyimpanan Server Persisten (siap disinkronkan ke Firestore)'}
+            </strong>
+            .{' '}
+            {storageMode === 'local'
+              ? 'Pada hosting statis (seperti Vercel tanpa backend server), seluruh data disimpan di browser ini (IndexedDB) agar aplikasi tetap dapat dibuka dan data tidak hilang saat refresh. Untuk sinkronisasi lintas perangkat, gunakan menu Backup Data (ekspor/impor JSON) atau aktifkan metode Email/Password di Firebase Console.'
+              : 'Setelah metode Email/Password diaktifkan di Firebase Console (Authentication → Sign-in method), aktifkan opsi di bawah lalu login ulang agar sinkronisasi langsung ke Cloud Firestore berjalan.'}
           </p>
           <label className="flex items-start gap-2.5 text-xs text-slate-700 cursor-pointer select-none py-1">
             <input

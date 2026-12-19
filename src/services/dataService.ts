@@ -16,6 +16,18 @@ import type {
 import { auth, db, handleFirestoreError, OperationType, testConnection } from '../lib/firebase';
 import { usernameToInternalEmail } from '../utils/crypto';
 import { createSeedDatabase } from './seedData';
+import {
+  clearLocalSession,
+  localChangePassword,
+  localDeleteUser,
+  localLogin,
+  localRestoreBackup,
+  localSaveCollection,
+  localUpsertUser,
+  readLocalSession,
+  readOrSeedLocalDb,
+  stripUserSecrets,
+} from './localDb';
 
 export interface PublicBootstrapInfo {
   initialized: boolean;
@@ -49,6 +61,12 @@ const FIRESTORE_COLLECTIONS: (keyof Omit<ERaporDatabase, 'institution_settings'>
   'activity_logs',
 ];
 
+let detectedBackendMode: 'server' | 'local' | null = null;
+
+export function getDetectedBackendMode(): 'server' | 'local' {
+  return detectedBackendMode || 'server';
+}
+
 async function apiFetch<T>(
   url: string,
   options: RequestInit = {},
@@ -69,20 +87,60 @@ async function apiFetch<T>(
   return json as T;
 }
 
+async function probeServerBootstrap(): Promise<PublicBootstrapInfo | null> {
+  try {
+    const res = await fetch('/api/bootstrap/public', {
+      method: 'GET',
+      credentials: 'include',
+      headers: { Accept: 'application/json' },
+    });
+    const contentType = res.headers.get('content-type') || '';
+    if (!res.ok || !contentType.includes('application/json')) {
+      return null;
+    }
+    const json = await res.json();
+    if (typeof json?.initialized !== 'boolean') {
+      return null;
+    }
+    return json as PublicBootstrapInfo;
+  } catch {
+    return null;
+  }
+}
+
+async function buildPublicInfoFromLocalDb(): Promise<PublicBootstrapInfo> {
+  const localDb = await readOrSeedLocalDb();
+  return {
+    initialized: true,
+    institutionName: localDb.institution_settings?.institutionName || 'PKBM AN-NUR',
+    city: localDb.institution_settings?.city || 'Kota Tasikmalaya',
+    leftLogoUrl: localDb.institution_settings?.leftLogoUrl || '',
+    academic_years: localDb.academic_years || [],
+    semesters: localDb.semesters || [],
+  };
+}
+
 export async function ensureBootstrappedAndGetPublic(): Promise<PublicBootstrapInfo> {
   // Trigger lightweight Firestore connectivity check on boot
   void testConnection();
 
-  const pub = await apiFetch<PublicBootstrapInfo>('/api/bootstrap/public');
-  if (!pub.initialized) {
-    const seed = await createSeedDatabase();
-    await apiFetch('/api/bootstrap/init', {
-      method: 'POST',
-      body: JSON.stringify({ db: seed }),
-    });
-    return apiFetch<PublicBootstrapInfo>('/api/bootstrap/public');
+  const serverPub = await probeServerBootstrap();
+  if (serverPub !== null) {
+    detectedBackendMode = 'server';
+    if (!serverPub.initialized) {
+      const seed = await createSeedDatabase();
+      await apiFetch('/api/bootstrap/init', {
+        method: 'POST',
+        body: JSON.stringify({ db: seed }),
+      });
+      return apiFetch<PublicBootstrapInfo>('/api/bootstrap/public');
+    }
+    return serverPub;
   }
-  return pub;
+
+  // Static deployment fallback (e.g. Vercel without Express backend): use IndexedDB instead of 404 crash
+  detectedBackendMode = 'local';
+  return buildPublicInfoFromLocalDb();
 }
 
 const FIREBASE_EMAIL_AUTH_KEY = 'erapor_firebase_email_auth_enabled';
@@ -116,6 +174,29 @@ export async function loginWithUsername(params: {
   semesterId: string;
 }): Promise<{ session: SessionInfo; database: ERaporDatabase }> {
   const { username, password, academicYearId, semesterId } = params;
+
+  if (detectedBackendMode === 'local') {
+    const res = await localLogin(params);
+    let storageMode: 'firestore' | 'local' = 'local';
+    if (isFirebaseEmailAuthEnabled()) {
+      try {
+        await signInWithEmailAndPassword(auth, usernameToInternalEmail(username), password);
+        storageMode = 'firestore';
+      } catch {
+        storageMode = 'local';
+      }
+    }
+    return {
+      session: {
+        user: res.user,
+        academicYearId: res.academicYearId,
+        semesterId: res.semesterId,
+        storageMode,
+      },
+      database: res.database,
+    };
+  }
+
   // Authenticate against backend scrypt auth service
   const authRes = await apiFetch<{
     token: string;
@@ -157,6 +238,41 @@ export async function restoreSessionFromServer(): Promise<{
   session: SessionInfo;
   database: ERaporDatabase;
 } | null> {
+  if (detectedBackendMode === 'local') {
+    try {
+      const sess = readLocalSession();
+      if (!sess) return null;
+      const localDb = await readOrSeedLocalDb();
+      const user = localDb.users.find((u) => u.id === sess.userId);
+      if (!user || !user.isActive) {
+        clearLocalSession();
+        return null;
+      }
+      const { passwordHash: _h, passwordSalt: _s, ...safeUser } = user;
+      const fallbackYearId =
+        localDb.academic_years.find((y) => y.isActive)?.id || localDb.academic_years[0]?.id || '';
+      const fallbackSemId =
+        localDb.semesters.find((s) => s.isActive)?.id || localDb.semesters[0]?.id || '';
+      return {
+        session: {
+          user: safeUser,
+          academicYearId:
+            sess.academicYearId && localDb.academic_years.some((y) => y.id === sess.academicYearId)
+              ? sess.academicYearId
+              : fallbackYearId,
+          semesterId:
+            sess.semesterId && localDb.semesters.some((s) => s.id === sess.semesterId)
+              ? sess.semesterId
+              : fallbackSemId,
+          storageMode: auth.currentUser ? 'firestore' : 'local',
+        },
+        database: stripUserSecrets(localDb),
+      };
+    } catch {
+      return null;
+    }
+  }
+
   try {
     const me = await apiFetch<{
       authenticated: boolean;
@@ -189,10 +305,14 @@ export async function restoreSessionFromServer(): Promise<{
 }
 
 export async function logoutSession(token?: string): Promise<void> {
-  try {
-    await apiFetch('/api/auth/logout', { method: 'POST' }, token);
-  } catch {
-    // ignore logout network errors
+  if (detectedBackendMode === 'local') {
+    clearLocalSession();
+  } else {
+    try {
+      await apiFetch('/api/auth/logout', { method: 'POST' }, token);
+    } catch {
+      // ignore logout network errors
+    }
   }
   try {
     await auth.signOut();
@@ -206,6 +326,10 @@ export async function saveCollectionToBackend<K extends keyof ERaporDatabase>(
   data: ERaporDatabase[K],
   token?: string
 ): Promise<void> {
+  if (detectedBackendMode === 'local') {
+    await localSaveCollection(collectionName, data);
+    return;
+  }
   await apiFetch(
     `/api/db/${String(collectionName)}`,
     {
@@ -221,6 +345,9 @@ export async function upsertUserAccount(
   password: string | undefined,
   token?: string
 ): Promise<SafeUser[]> {
+  if (detectedBackendMode === 'local') {
+    return localUpsertUser(user, password);
+  }
   const res = await apiFetch<{ ok: boolean; users: SafeUser[] }>(
     '/api/users',
     {
@@ -233,6 +360,9 @@ export async function upsertUserAccount(
 }
 
 export async function deleteUserAccount(userId: string, token?: string): Promise<SafeUser[]> {
+  if (detectedBackendMode === 'local') {
+    return localDeleteUser(userId);
+  }
   const res = await apiFetch<{ ok: boolean; users: SafeUser[] }>(
     `/api/users/${encodeURIComponent(userId)}`,
     { method: 'DELETE' },
@@ -245,6 +375,10 @@ export async function changePassword(
   params: { currentPassword?: string; newPassword: string; userId?: string },
   token?: string
 ): Promise<void> {
+  if (detectedBackendMode === 'local') {
+    await localChangePassword(params);
+    return;
+  }
   await apiFetch(
     '/api/auth/change-password',
     {
@@ -259,6 +393,9 @@ export async function restoreBackupToBackend(
   backup: Partial<ERaporDatabase>,
   token?: string
 ): Promise<ERaporDatabase> {
+  if (detectedBackendMode === 'local') {
+    return localRestoreBackup(backup);
+  }
   const res = await apiFetch<{ ok: boolean; db: ERaporDatabase }>(
     '/api/db/restore',
     {
