@@ -1,0 +1,176 @@
+@import "tailwindcss";
+
+@layer base {
+  :root {
+    --font-sans: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+    --font-serif: 'Source Serif 4', 'Times New Roman', Georgia, serif;
+    --font-mono: 'IBM Plex Mono', ui-monospace, SFMono-Regular, monospace;
+    --rdm-sidebar: #22303c;
+    --rdm-sidebar-hover: #2c3e50;
+    --rdm-primary: #0d6efd;
+    --rdm-primary-hover: #0b5ed7;
+    --rdm-canvas: #f0f3f5;
+  }
+
+  html, body {
+    font-family: var(--font-sans);
+    background-color: var(--rdm-canvas);
+    color: #1e293b;
+  }
+}
+
+.font-report-serif {
+  font-family: 'Times New Roman', 'Source Serif 4', Georgia, serif;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Custom slim scrollbar for sidebar */
+.sidebar-scroll::-webkit-scrollbar {
+  width: 5px;
+}
+.sidebar-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+.sidebar-scroll::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.16);
+  border-radius: 9999px;
+}
+
+/* Formal report page preview styling (matches TEMPLATE RAPOT 1.pdf) */
+.report-page {
+  background: #ffffff;
+  color: #111111;
+  width: 210mm;
+  min-height: 297mm;
+  margin: 0 auto 24px auto;
+  box-shadow: 0 2px 14px rgba(15, 23, 42, 0.12);
+  position: relative;
+  overflow: hidden;
+  box-sizing: border-box;
+  font-family: 'Times New Roman', 'Source Serif 4', Georgia, serif;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+}
+
+.report-page.paper-f4 {
+  width: 215mm;
+  min-height: 330mm;
+}
+
+.report-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 9.5pt;
+  line-height: 1.32;
+}
+
+.report-table th,
+.report-table td {
+  border: 1px solid #111111;
+  padding: 4px 6px;
+  vertical-align: top;
+}
+
+.report-table th {
+  text-align: center;
+  font-weight: 700;
+  background-color: transparent;
+}
+
+.report-watermark-tiled {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 240%;
+  height: 240%;
+  pointer-events: none;
+  z-index: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  align-items: center;
+  gap: 14mm;
+  transform: translate(-50%, -50%) rotate(-42deg);
+  font-family: 'Times New Roman', 'Source Serif 4', Georgia, serif;
+  font-size: 9.5pt;
+  font-weight: 400;
+  letter-spacing: 0.04em;
+  line-height: 1;
+  color: rgba(46, 125, 50, 0.11);
+  user-select: none;
+  overflow: hidden;
+}
+
+.report-watermark-row {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.report-watermark-center {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  width: 240px;
+  height: 240px;
+  opacity: 0.07;
+  pointer-events: none;
+  z-index: 0;
+  object-fit: contain;
+  user-select: none;
+}
+
+.report-content-layer {
+  position: relative;
+  z-index: 1;
+}
+
+/* Exact Print Styling */
+@media print {
+  @page {
+    size: A4 portrait;
+    margin: 0;
+  }
+
+  html, body {
+    background: #ffffff !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+
+  .no-print {
+    display: none !important;
+  }
+
+  .print-only-container {
+    display: block !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    background: #ffffff !important;
+  }
+
+  .report-page {
+    box-shadow: none !important;
+    margin: 0 !important;
+    width: 100% !important;
+    min-height: 296mm !important;
+    page-break-after: always;
+    break-after: page;
+  }
+
+  .report-page:last-child {
+    page-break-after: auto;
+    break-after: auto;
+  }
+
+  .report-table tr {
+    page-break-inside: avoid;
+    break-inside: avoid;
+  }
+}

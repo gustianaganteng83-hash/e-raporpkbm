@@ -1,0 +1,198 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 160 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOperator() {
+      return isSignedIn() &&
+        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'operator' &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.isActive == true;
+    }
+
+    function isActiveTeacher() {
+      return isSignedIn() &&
+        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'guru' &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.isActive == true;
+    }
+
+    function isStaff() {
+      return isOperator() || isActiveTeacher();
+    }
+
+    // Users: only operator can create/manage accounts; user can read own profile
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOperator() || (isSignedIn() && request.auth.uid == userId));
+      allow list: if isOperator();
+      allow create, update: if isValidId(userId) && isOperator() &&
+        request.resource.data.username is string && request.resource.data.username.size() <= 50 &&
+        request.resource.data.fullName is string && request.resource.data.fullName.size() <= 120 &&
+        request.resource.data.role in ['operator', 'guru'] &&
+        request.resource.data.isActive is bool;
+      allow delete: if isValidId(userId) && isOperator() && request.auth.uid != userId;
+    }
+
+    // Institution settings: readable by signed-in staff, writable only by operator
+    match /institution_settings/{settingId} {
+      allow get: if isValidId(settingId) && isStaff();
+      allow list: if isStaff();
+      allow create, update: if isValidId(settingId) && isOperator() &&
+        request.resource.data.institutionName is string &&
+        request.resource.data.institutionName.size() <= 120;
+      allow delete: if false;
+    }
+
+    // Master collections: readable by staff, writable by operator
+    match /academic_years/{yearId} {
+      allow get: if isValidId(yearId) && isStaff();
+      allow list: if isStaff();
+      allow create, update, delete: if isValidId(yearId) && isOperator();
+    }
+
+    match /semesters/{semesterId} {
+      allow get: if isValidId(semesterId) && isStaff();
+      allow list: if isStaff();
+      allow create, update, delete: if isValidId(semesterId) && isOperator();
+    }
+
+    match /classes/{classId} {
+      allow get: if isValidId(classId) && isStaff();
+      allow list: if isStaff();
+      allow create, update, delete: if isValidId(classId) && isOperator();
+    }
+
+    match /subjects/{subjectId} {
+      allow get: if isValidId(subjectId) && isStaff();
+      allow list: if isStaff();
+      allow create, update, delete: if isValidId(subjectId) && isOperator();
+    }
+
+    match /teacher_assignments/{assignmentId} {
+      allow get: if isValidId(assignmentId) && isStaff();
+      allow list: if isStaff();
+      allow create, update, delete: if isValidId(assignmentId) && isOperator();
+    }
+
+    match /students/{studentId} {
+      allow get: if isValidId(studentId) && isStaff();
+      allow list: if isStaff();
+      allow create, update: if isValidId(studentId) && isOperator() &&
+        request.resource.data.fullName is string && request.resource.data.fullName.size() <= 120 &&
+        request.resource.data.nis is string && request.resource.data.nis.size() <= 40;
+      allow delete: if isValidId(studentId) && isOperator();
+    }
+
+    // Grading collections: operator full access; active teacher access to assigned data
+    match /assessment_weights/{weightId} {
+      allow get: if isValidId(weightId) && isStaff();
+      allow list: if isStaff();
+      allow create, update: if isValidId(weightId) && isStaff() &&
+        request.resource.data.summativeWeight is number &&
+        request.resource.data.sasWeight is number &&
+        request.resource.data.summativeWeight >= 0 &&
+        request.resource.data.sasWeight >= 0 &&
+        request.resource.data.summativeWeight + request.resource.data.sasWeight == 100;
+      allow delete: if isValidId(weightId) && isOperator();
+    }
+
+    match /summative_assessments/{assessmentId} {
+      allow get: if isValidId(assessmentId) && isStaff();
+      allow list: if isStaff();
+      allow create, update: if isValidId(assessmentId) && isStaff() &&
+        request.resource.data.title is string && request.resource.data.title.size() <= 120;
+      allow delete: if isValidId(assessmentId) && isStaff();
+    }
+
+    match /summative_scores/{scoreId} {
+      allow get: if isValidId(scoreId) && isStaff();
+      allow list: if isStaff();
+      allow create, update: if isValidId(scoreId) && isStaff() &&
+        (request.resource.data.score == null ||
+          (request.resource.data.score is number && request.resource.data.score >= 0 && request.resource.data.score <= 100));
+      allow delete: if isValidId(scoreId) && isStaff();
+    }
+
+    match /sas_scores/{scoreId} {
+      allow get: if isValidId(scoreId) && isStaff();
+      allow list: if isStaff();
+      allow create, update: if isValidId(scoreId) && isStaff() &&
+        (request.resource.data.score == null ||
+          (request.resource.data.score is number && request.resource.data.score >= 0 && request.resource.data.score <= 100));
+      allow delete: if isValidId(scoreId) && isStaff();
+    }
+
+    match /grade_submissions/{submissionId} {
+      allow get: if isValidId(submissionId) && isStaff();
+      allow list: if isStaff();
+      allow create, update: if isValidId(submissionId) && isStaff() &&
+        request.resource.data.status in ['belum_lengkap', 'siap_dikirim', 'sudah_dikirim', 'perlu_diperbaiki', 'diverifikasi'];
+      allow delete: if isValidId(submissionId) && isOperator();
+    }
+
+    // Homeroom & extracurricular records
+    match /attendance/{attendanceId} {
+      allow get: if isValidId(attendanceId) && isStaff();
+      allow list: if isStaff();
+      allow create, update: if isValidId(attendanceId) && isStaff();
+      allow delete: if isValidId(attendanceId) && isOperator();
+    }
+
+    match /teacher_notes/{noteId} {
+      allow get: if isValidId(noteId) && isStaff();
+      allow list: if isStaff();
+      allow create, update: if isValidId(noteId) && isStaff();
+      allow delete: if isValidId(noteId) && isOperator();
+    }
+
+    match /achievements/{achievementId} {
+      allow get: if isValidId(achievementId) && isStaff();
+      allow list: if isStaff();
+      allow create, update, delete: if isValidId(achievementId) && isStaff();
+    }
+
+    match /cocurricular/{cocurricularId} {
+      allow get: if isValidId(cocurricularId) && isStaff();
+      allow list: if isStaff();
+      allow create, update, delete: if isValidId(cocurricularId) && isStaff();
+    }
+
+    match /extracurricular/{extraId} {
+      allow get: if isValidId(extraId) && isStaff();
+      allow list: if isStaff();
+      allow create, update, delete: if isValidId(extraId) && isOperator();
+    }
+
+    match /extracurricular_members/{memberId} {
+      allow get: if isValidId(memberId) && isStaff();
+      allow list: if isStaff();
+      allow create, update, delete: if isValidId(memberId) && isStaff();
+    }
+
+    match /report_cards/{reportId} {
+      allow get: if isValidId(reportId) && isStaff();
+      allow list: if isStaff();
+      allow create, update: if isValidId(reportId) && isStaff();
+      allow delete: if isValidId(reportId) && isOperator();
+    }
+
+    match /activity_logs/{logId} {
+      allow get: if isValidId(logId) && isStaff();
+      allow list: if isStaff();
+      allow create: if isValidId(logId) && isStaff();
+      allow update, delete: if false;
+    }
+  }
+}

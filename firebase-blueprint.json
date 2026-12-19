@@ -1,0 +1,410 @@
+{
+  "entities": {
+    "User": {
+      "title": "User",
+      "description": "Akun Operator atau Guru dengan hash password (PBKDF2/scrypt), tanpa password plaintext.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "username": { "type": "string", "minLength": 3, "maxLength": 50, "pattern": "^[a-zA-Z0-9._\\-]+$" },
+        "passwordHash": { "type": "string", "maxLength": 256 },
+        "passwordSalt": { "type": "string", "maxLength": 128 },
+        "fullName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "nip": { "type": "string", "maxLength": 40 },
+        "role": { "type": "string", "enum": ["operator", "guru"] },
+        "isActive": { "type": "boolean" },
+        "phone": { "type": "string", "maxLength": 30 },
+        "homeroomClassId": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "maxLength": 40 },
+        "updatedAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["id", "username", "passwordHash", "passwordSalt", "fullName", "role", "isActive"]
+    },
+    "Student": {
+      "title": "Student",
+      "description": "Data peserta didik PKBM AN-NUR.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "nis": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "nisn": { "type": "string", "maxLength": 30 },
+        "fullName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "gender": { "type": "string", "enum": ["L", "P"] },
+        "birthPlace": { "type": "string", "maxLength": 80 },
+        "birthDate": { "type": "string", "maxLength": 20 },
+        "religion": { "type": "string", "maxLength": 30 },
+        "familyStatus": { "type": "string", "maxLength": 40 },
+        "childOrder": { "type": "string", "maxLength": 10 },
+        "address": { "type": "string", "maxLength": 300 },
+        "phone": { "type": "string", "maxLength": 30 },
+        "previousSchool": { "type": "string", "maxLength": 120 },
+        "acceptedDate": { "type": "string", "maxLength": 20 },
+        "fatherName": { "type": "string", "maxLength": 120 },
+        "motherName": { "type": "string", "maxLength": 120 },
+        "parentAddress": { "type": "string", "maxLength": 300 },
+        "fatherJob": { "type": "string", "maxLength": 80 },
+        "motherJob": { "type": "string", "maxLength": 80 },
+        "guardianName": { "type": "string", "maxLength": 120 },
+        "guardianJob": { "type": "string", "maxLength": 80 },
+        "guardianAddress": { "type": "string", "maxLength": 300 },
+        "classId": { "type": "string", "maxLength": 128 },
+        "entryYear": { "type": "string", "maxLength": 10 },
+        "photoUrl": { "type": "string", "maxLength": 200000 },
+        "isActive": { "type": "boolean" }
+      },
+      "required": ["id", "nis", "fullName", "gender", "classId", "isActive"]
+    },
+    "ClassRoom": {
+      "title": "ClassRoom",
+      "description": "Data kelas / rombongan belajar.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "program": { "type": "string", "maxLength": 40 },
+        "level": { "type": "string", "maxLength": 20 },
+        "phase": { "type": "string", "maxLength": 10 },
+        "homeroomTeacherId": { "type": "string", "maxLength": 128 },
+        "academicYearId": { "type": "string", "maxLength": 128 },
+        "isActive": { "type": "boolean" }
+      },
+      "required": ["id", "name", "program", "level", "isActive"]
+    },
+    "Subject": {
+      "title": "Subject",
+      "description": "Data mata pelajaran dengan urutan dan kelompok.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "code": { "type": "string", "maxLength": 30 },
+        "name": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "group": { "type": "string", "maxLength": 60 },
+        "parentLabel": { "type": "string", "maxLength": 80 },
+        "orderIndex": { "type": "number" },
+        "classId": { "type": "string", "maxLength": 128 },
+        "teacherId": { "type": "string", "maxLength": 128 },
+        "kktp": { "type": "number" },
+        "isActive": { "type": "boolean" }
+      },
+      "required": ["id", "name", "orderIndex", "classId", "isActive"]
+    },
+    "TeacherAssignment": {
+      "title": "TeacherAssignment",
+      "description": "Relasi penugasan guru ke kelas dan mata pelajaran.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "teacherId": { "type": "string", "maxLength": 128 },
+        "classId": { "type": "string", "maxLength": 128 },
+        "subjectId": { "type": "string", "maxLength": 128 },
+        "academicYearId": { "type": "string", "maxLength": 128 },
+        "semesterId": { "type": "string", "maxLength": 128 }
+      },
+      "required": ["id", "teacherId", "classId", "subjectId"]
+    },
+    "AcademicYear": {
+      "title": "AcademicYear",
+      "description": "Data tahun ajaran.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "label": { "type": "string", "maxLength": 20 },
+        "isActive": { "type": "boolean" }
+      },
+      "required": ["id", "label", "isActive"]
+    },
+    "Semester": {
+      "title": "Semester",
+      "description": "Data semester (Ganjil / Genap).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "label": { "type": "string", "enum": ["Ganjil", "Genap"] },
+        "academicYearId": { "type": "string", "maxLength": 128 },
+        "reportDate": { "type": "string", "maxLength": 40 },
+        "isActive": { "type": "boolean" }
+      },
+      "required": ["id", "label", "academicYearId", "isActive"]
+    },
+    "AssessmentWeight": {
+      "title": "AssessmentWeight",
+      "description": "Bobot penilaian Sumatif dan SAS per mata pelajaran.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "subjectId": { "type": "string", "maxLength": 128 },
+        "classId": { "type": "string", "maxLength": 128 },
+        "academicYearId": { "type": "string", "maxLength": 128 },
+        "semesterId": { "type": "string", "maxLength": 128 },
+        "summativeWeight": { "type": "number" },
+        "sasWeight": { "type": "number" },
+        "updatedAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["id", "subjectId", "classId", "summativeWeight", "sasWeight"]
+    },
+    "SummativeAssessment": {
+      "title": "SummativeAssessment",
+      "description": "Daftar penilaian H (H1, H2, H3, ... dst tanpa batas) per mata pelajaran.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "subjectId": { "type": "string", "maxLength": 128 },
+        "classId": { "type": "string", "maxLength": 128 },
+        "academicYearId": { "type": "string", "maxLength": 128 },
+        "semesterId": { "type": "string", "maxLength": 128 },
+        "hNumber": { "type": "number" },
+        "code": { "type": "string", "maxLength": 20 },
+        "title": { "type": "string", "maxLength": 120 },
+        "topic": { "type": "string", "maxLength": 200 },
+        "description": { "type": "string", "maxLength": 600 },
+        "date": { "type": "string", "maxLength": 20 },
+        "createdAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["id", "subjectId", "classId", "hNumber", "code", "title"]
+    },
+    "SummativeScore": {
+      "title": "SummativeScore",
+      "description": "Nilai siswa untuk setiap penilaian H.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 160 },
+        "assessmentId": { "type": "string", "maxLength": 128 },
+        "subjectId": { "type": "string", "maxLength": 128 },
+        "classId": { "type": "string", "maxLength": 128 },
+        "studentId": { "type": "string", "maxLength": 128 },
+        "score": { "type": "number" },
+        "note": { "type": "string", "maxLength": 250 },
+        "updatedAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["id", "assessmentId", "subjectId", "studentId"]
+    },
+    "SasScore": {
+      "title": "SasScore",
+      "description": "Nilai SAS siswa per mata pelajaran dan semester.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 160 },
+        "subjectId": { "type": "string", "maxLength": 128 },
+        "classId": { "type": "string", "maxLength": 128 },
+        "academicYearId": { "type": "string", "maxLength": 128 },
+        "semesterId": { "type": "string", "maxLength": 128 },
+        "studentId": { "type": "string", "maxLength": 128 },
+        "score": { "type": "number" },
+        "note": { "type": "string", "maxLength": 250 },
+        "description": { "type": "string", "maxLength": 600 },
+        "updatedAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["id", "subjectId", "classId", "studentId"]
+    },
+    "GradeSubmission": {
+      "title": "GradeSubmission",
+      "description": "Status pengiriman nilai mata pelajaran ke sistem rapor.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 160 },
+        "subjectId": { "type": "string", "maxLength": 128 },
+        "classId": { "type": "string", "maxLength": 128 },
+        "academicYearId": { "type": "string", "maxLength": 128 },
+        "semesterId": { "type": "string", "maxLength": 128 },
+        "teacherId": { "type": "string", "maxLength": 128 },
+        "status": { "type": "string", "enum": ["belum_lengkap", "siap_dikirim", "sudah_dikirim", "perlu_diperbaiki", "diverifikasi"] },
+        "submittedAt": { "type": "string", "maxLength": 40 },
+        "verifiedAt": { "type": "string", "maxLength": 40 },
+        "note": { "type": "string", "maxLength": 300 },
+        "history": { "type": "array" }
+      },
+      "required": ["id", "subjectId", "classId", "status"]
+    },
+    "Attendance": {
+      "title": "Attendance",
+      "description": "Rekap ketidakhadiran siswa per semester.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 160 },
+        "studentId": { "type": "string", "maxLength": 128 },
+        "classId": { "type": "string", "maxLength": 128 },
+        "academicYearId": { "type": "string", "maxLength": 128 },
+        "semesterId": { "type": "string", "maxLength": 128 },
+        "sick": { "type": "number" },
+        "permit": { "type": "number" },
+        "absent": { "type": "number" },
+        "updatedAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["id", "studentId", "classId", "sick", "permit", "absent"]
+    },
+    "TeacherNote": {
+      "title": "TeacherNote",
+      "description": "Catatan wali kelas untuk siswa.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 160 },
+        "studentId": { "type": "string", "maxLength": 128 },
+        "classId": { "type": "string", "maxLength": 128 },
+        "academicYearId": { "type": "string", "maxLength": 128 },
+        "semesterId": { "type": "string", "maxLength": 128 },
+        "note": { "type": "string", "maxLength": 1000 },
+        "parentResponse": { "type": "string", "maxLength": 1000 },
+        "updatedAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["id", "studentId", "classId", "note"]
+    },
+    "Achievement": {
+      "title": "Achievement",
+      "description": "Data prestasi siswa.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "studentId": { "type": "string", "maxLength": 128 },
+        "classId": { "type": "string", "maxLength": 128 },
+        "academicYearId": { "type": "string", "maxLength": 128 },
+        "semesterId": { "type": "string", "maxLength": 128 },
+        "type": { "type": "string", "maxLength": 100 },
+        "level": { "type": "string", "maxLength": 60 },
+        "date": { "type": "string", "maxLength": 20 },
+        "description": { "type": "string", "maxLength": 400 }
+      },
+      "required": ["id", "studentId", "type", "description"]
+    },
+    "Cocurricular": {
+      "title": "Cocurricular",
+      "description": "Data kegiatan kokurikuler dan perkembangan siswa.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "studentId": { "type": "string", "maxLength": 128 },
+        "classId": { "type": "string", "maxLength": 128 },
+        "academicYearId": { "type": "string", "maxLength": 128 },
+        "semesterId": { "type": "string", "maxLength": 128 },
+        "activityName": { "type": "string", "maxLength": 120 },
+        "theme": { "type": "string", "maxLength": 120 },
+        "goal": { "type": "string", "maxLength": 300 },
+        "description": { "type": "string", "maxLength": 600 },
+        "progress": { "type": "string", "maxLength": 400 }
+      },
+      "required": ["id", "studentId", "activityName", "theme"]
+    },
+    "Extracurricular": {
+      "title": "Extracurricular",
+      "description": "Daftar ekstrakurikuler dinamis beserta nilai peserta.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "name": { "type": "string", "maxLength": 80 },
+        "coachName": { "type": "string", "maxLength": 120 },
+        "description": { "type": "string", "maxLength": 300 },
+        "isActive": { "type": "boolean" }
+      },
+      "required": ["id", "name", "isActive"]
+    },
+    "ExtracurricularMember": {
+      "title": "ExtracurricularMember",
+      "description": "Nilai dan predikat siswa dalam ekstrakurikuler.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 160 },
+        "extracurricularId": { "type": "string", "maxLength": 128 },
+        "studentId": { "type": "string", "maxLength": 128 },
+        "classId": { "type": "string", "maxLength": 128 },
+        "academicYearId": { "type": "string", "maxLength": 128 },
+        "semesterId": { "type": "string", "maxLength": 128 },
+        "predicate": { "type": "string", "maxLength": 40 },
+        "score": { "type": "string", "maxLength": 40 },
+        "description": { "type": "string", "maxLength": 400 }
+      },
+      "required": ["id", "extracurricularId", "studentId", "predicate"]
+    },
+    "ReportCard": {
+      "title": "ReportCard",
+      "description": "Snapshot metadata penerbitan rapor siswa.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 160 },
+        "studentId": { "type": "string", "maxLength": 128 },
+        "classId": { "type": "string", "maxLength": 128 },
+        "academicYearId": { "type": "string", "maxLength": 128 },
+        "semesterId": { "type": "string", "maxLength": 128 },
+        "issuedDate": { "type": "string", "maxLength": 40 },
+        "totalScore": { "type": "number" },
+        "averageScore": { "type": "number" },
+        "subjectCount": { "type": "number" },
+        "updatedAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["id", "studentId", "classId", "totalScore"]
+    },
+    "InstitutionSettings": {
+      "title": "InstitutionSettings",
+      "description": "Pengaturan identitas lembaga, logo, kop rapor, tanda tangan, dan tata letak cetak.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 64 },
+        "institutionName": { "type": "string", "maxLength": 120 },
+        "ministryLine": { "type": "string", "maxLength": 160 },
+        "programTitle": { "type": "string", "maxLength": 160 },
+        "programShort": { "type": "string", "maxLength": 40 },
+        "npsn": { "type": "string", "maxLength": 40 },
+        "address": { "type": "string", "maxLength": 200 },
+        "district": { "type": "string", "maxLength": 80 },
+        "city": { "type": "string", "maxLength": 80 },
+        "province": { "type": "string", "maxLength": 80 },
+        "postalCode": { "type": "string", "maxLength": 20 },
+        "phone": { "type": "string", "maxLength": 40 },
+        "email": { "type": "string", "maxLength": 120 },
+        "website": { "type": "string", "maxLength": 120 },
+        "principalName": { "type": "string", "maxLength": 120 },
+        "principalNip": { "type": "string", "maxLength": 50 },
+        "reportDate": { "type": "string", "maxLength": 40 },
+        "reportDateCity": { "type": "string", "maxLength": 60 },
+        "leftLogoUrl": { "type": "string", "maxLength": 300000 },
+        "rightLogoUrl": { "type": "string", "maxLength": 300000 },
+        "coverLogoUrl": { "type": "string", "maxLength": 300000 },
+        "showWatermark": { "type": "boolean" },
+        "showQrCode": { "type": "boolean" },
+        "paperSize": { "type": "string", "enum": ["A4", "F4"] },
+        "marginMm": { "type": "number" },
+        "defaultSummativeWeight": { "type": "number" },
+        "defaultSasWeight": { "type": "number" },
+        "allowTeacherEditWeight": { "type": "boolean" },
+        "requireAllScoresBeforeSubmit": { "type": "boolean" }
+      },
+      "required": ["id", "institutionName", "city", "province", "principalName"]
+    },
+    "ActivityLog": {
+      "title": "ActivityLog",
+      "description": "Riwayat aktivitas pengguna, perubahan nilai, dan pengiriman rapor.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "userId": { "type": "string", "maxLength": 128 },
+        "userName": { "type": "string", "maxLength": 120 },
+        "role": { "type": "string", "maxLength": 30 },
+        "action": { "type": "string", "maxLength": 100 },
+        "detail": { "type": "string", "maxLength": 400 },
+        "timestamp": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["id", "userId", "action", "timestamp"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": { "schema": "User", "description": "Akun Operator dan Guru" },
+    "/students/{studentId}": { "schema": "Student", "description": "Data peserta didik" },
+    "/classes/{classId}": { "schema": "ClassRoom", "description": "Data kelas" },
+    "/subjects/{subjectId}": { "schema": "Subject", "description": "Data mata pelajaran" },
+    "/teacher_assignments/{assignmentId}": { "schema": "TeacherAssignment", "description": "Penugasan guru" },
+    "/academic_years/{yearId}": { "schema": "AcademicYear", "description": "Tahun ajaran" },
+    "/semesters/{semesterId}": { "schema": "Semester", "description": "Semester" },
+    "/assessment_weights/{weightId}": { "schema": "AssessmentWeight", "description": "Bobot penilaian" },
+    "/summative_assessments/{assessmentId}": { "schema": "SummativeAssessment", "description": "Penilaian H dinamis" },
+    "/summative_scores/{scoreId}": { "schema": "SummativeScore", "description": "Nilai H per siswa" },
+    "/sas_scores/{scoreId}": { "schema": "SasScore", "description": "Nilai SAS per siswa" },
+    "/grade_submissions/{submissionId}": { "schema": "GradeSubmission", "description": "Pengiriman nilai" },
+    "/attendance/{attendanceId}": { "schema": "Attendance", "description": "Absensi siswa" },
+    "/teacher_notes/{noteId}": { "schema": "TeacherNote", "description": "Catatan wali kelas" },
+    "/achievements/{achievementId}": { "schema": "Achievement", "description": "Prestasi siswa" },
+    "/cocurricular/{cocurricularId}": { "schema": "Cocurricular", "description": "Kokurikuler" },
+    "/extracurricular/{extraId}": { "schema": "Extracurricular", "description": "Ekstrakurikuler" },
+    "/extracurricular_members/{memberId}": { "schema": "ExtracurricularMember", "description": "Peserta dan nilai ekstrakurikuler" },
+    "/report_cards/{reportId}": { "schema": "ReportCard", "description": "Snapshot rapor siswa" },
+    "/institution_settings/{settingId}": { "schema": "InstitutionSettings", "description": "Pengaturan PKBM & kop rapor" },
+    "/activity_logs/{logId}": { "schema": "ActivityLog", "description": "Riwayat aktivitas" }
+  }
+}
