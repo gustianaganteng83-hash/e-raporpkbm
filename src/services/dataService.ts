@@ -87,25 +87,49 @@ async function apiFetch<T>(
   return json as T;
 }
 
-async function probeServerBootstrap(): Promise<PublicBootstrapInfo | null> {
+type ProbeResult =
+  | { kind: 'server'; info: PublicBootstrapInfo }
+  | { kind: 'static' }
+  | { kind: 'error'; message: string };
+
+async function probeServerBootstrapOnce(): Promise<ProbeResult> {
   try {
     const res = await fetch('/api/bootstrap/public', {
       method: 'GET',
       credentials: 'include',
+      cache: 'no-store',
       headers: { Accept: 'application/json' },
     });
-    const contentType = res.headers.get('content-type') || '';
-    if (!res.ok || !contentType.includes('application/json')) {
-      return null;
+    const contentType = (res.headers.get('content-type') || '').toLowerCase();
+    // Static hosts (e.g., Vercel without Express) return 404/405 or serve index.html for /api/*
+    if (res.status === 404 || res.status === 405 || contentType.includes('text/html')) {
+      return { kind: 'static' };
+    }
+    if (!res.ok) {
+      return { kind: 'error', message: `Server database sedang bermasalah (HTTP ${res.status}).` };
+    }
+    if (!contentType.includes('application/json')) {
+      return { kind: 'static' };
     }
     const json = await res.json();
     if (typeof json?.initialized !== 'boolean') {
-      return null;
+      return { kind: 'error', message: 'Respon server database tidak valid.' };
     }
-    return json as PublicBootstrapInfo;
-  } catch {
-    return null;
+    return { kind: 'server', info: json as PublicBootstrapInfo };
+  } catch (err) {
+    return {
+      kind: 'error',
+      message: err instanceof Error ? err.message : 'Gagal menghubungi server database.',
+    };
   }
+}
+
+async function probeServerBootstrap(): Promise<ProbeResult> {
+  const first = await probeServerBootstrapOnce();
+  if (first.kind !== 'error') return first;
+  // Retry once after brief pause so cold starts / restarts do not break or flip storage modes
+  await new Promise((r) => setTimeout(r, 600));
+  return probeServerBootstrapOnce();
 }
 
 async function buildPublicInfoFromLocalDb(): Promise<PublicBootstrapInfo> {
@@ -124,10 +148,10 @@ export async function ensureBootstrappedAndGetPublic(): Promise<PublicBootstrapI
   // Trigger lightweight Firestore connectivity check on boot
   void testConnection();
 
-  const serverPub = await probeServerBootstrap();
-  if (serverPub !== null) {
+  const probe = await probeServerBootstrap();
+  if (probe.kind === 'server') {
     detectedBackendMode = 'server';
-    if (!serverPub.initialized) {
+    if (!probe.info.initialized) {
       const seed = await createSeedDatabase();
       await apiFetch('/api/bootstrap/init', {
         method: 'POST',
@@ -135,7 +159,12 @@ export async function ensureBootstrappedAndGetPublic(): Promise<PublicBootstrapI
       });
       return apiFetch<PublicBootstrapInfo>('/api/bootstrap/public');
     }
-    return serverPub;
+    return probe.info;
+  }
+
+  if (probe.kind === 'error') {
+    // Do NOT silently fall back to an empty IndexedDB on transient server/network failure
+    throw new Error(`${probe.message} Silakan coba muat ulang halaman.`);
   }
 
   // Static deployment fallback (e.g. Vercel without Express backend): use IndexedDB instead of 404 crash

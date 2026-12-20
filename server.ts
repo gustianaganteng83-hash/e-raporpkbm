@@ -54,7 +54,7 @@ function persistSessions(): void {
     for (const [token, entry] of sessions.entries()) {
       obj[token] = entry;
     }
-    const tmpFile = `${SESSIONS_FILE}.tmp`;
+    const tmpFile = `${SESSIONS_FILE}.${process.pid}.${Date.now()}.${crypto.randomBytes(4).toString('hex')}.tmp`;
     fs.writeFileSync(tmpFile, JSON.stringify(obj, null, 2), 'utf-8');
     fs.renameSync(tmpFile, SESSIONS_FILE);
   } catch {
@@ -146,7 +146,7 @@ function readDbFile(): Record<string, any> | null {
 
 function writeDbFile(data: Record<string, any>): void {
   fs.mkdirSync(DATA_DIR, { recursive: true });
-  const tmpFile = `${DB_FILE}.tmp`;
+  const tmpFile = `${DB_FILE}.${process.pid}.${Date.now()}.${crypto.randomBytes(4).toString('hex')}.tmp`;
   fs.writeFileSync(tmpFile, JSON.stringify(data, null, 2), 'utf-8');
   fs.renameSync(tmpFile, DB_FILE);
 }

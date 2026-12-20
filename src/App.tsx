@@ -140,6 +140,7 @@ export default function App() {
   const [saveState, setSaveState] = useState<SaveState>({ status: 'idle' });
 
   const sessionRef = useRef<SessionInfo | null>(null);
+  const dbRef = useRef<ERaporDatabase | null>(null);
   const saveChainRef = useRef<Promise<void>>(Promise.resolve());
   const inFlightCountRef = useRef(0);
   const debounceTimersRef = useRef<Map<string, number>>(new Map());
@@ -149,6 +150,10 @@ export default function App() {
   useEffect(() => {
     sessionRef.current = session;
   }, [session]);
+
+  useEffect(() => {
+    dbRef.current = db;
+  }, [db]);
 
   const pushToast = useCallback((type: ToastMessage['type'], text: string) => {
     const id = generateId('toast');
@@ -254,9 +259,9 @@ export default function App() {
           await saveCollectionToBackend(key, data, currentSess.token);
           failedPayloadsRef.current.delete(String(key));
 
-          let newLog: ERaporDatabase['activity_logs'][number] | null = null;
+          let nextLogs: ERaporDatabase['activity_logs'] | null = null;
           if (logAction) {
-            newLog = {
+            const newLog: ERaporDatabase['activity_logs'][number] = {
               id: generateId('log'),
               userId: currentSess.user.id,
               userName: currentSess.user.fullName,
@@ -265,19 +270,24 @@ export default function App() {
               detail: logDetail || '',
               timestamp: new Date().toISOString(),
             };
+            const baseLogs = dbRef.current?.activity_logs || [];
+            nextLogs = [newLog, ...baseLogs].slice(0, 120);
+            try {
+              await saveCollectionToBackend('activity_logs', nextLogs, currentSess.token);
+            } catch {
+              // Non-fatal: primary collection write already succeeded
+            }
           }
 
           setDb((prev) => {
             if (!prev) return prev;
-            const nextLogs = newLog ? [newLog, ...prev.activity_logs].slice(0, 120) : prev.activity_logs;
-            if (newLog) {
-              void saveCollectionToBackend('activity_logs', nextLogs, currentSess.token).catch(() => {});
-            }
-            return {
+            const updated: ERaporDatabase = {
               ...prev,
               [key]: data,
-              activity_logs: nextLogs,
+              activity_logs: nextLogs ?? prev.activity_logs,
             };
+            dbRef.current = updated;
+            return updated;
           });
 
           if (inFlightCountRef.current <= 1 && failedPayloadsRef.current.size === 0 && queuedPayloadsRef.current.size === 0) {
@@ -369,6 +379,37 @@ export default function App() {
     },
     [executeSerializedSave]
   );
+
+  // Flush pending debounced auto-saves immediately when tab is hidden or navigated away
+  useEffect(() => {
+    const flushQueuedSaves = () => {
+      if (!sessionRef.current || queuedPayloadsRef.current.size === 0) return;
+      for (const timer of debounceTimersRef.current.values()) {
+        window.clearTimeout(timer);
+      }
+      debounceTimersRef.current.clear();
+      const pendingList = Array.from(queuedPayloadsRef.current.values());
+      queuedPayloadsRef.current.clear();
+      for (const pending of pendingList) {
+        void executeSerializedSave(
+          pending.key,
+          pending.data,
+          pending.logAction,
+          pending.logDetail,
+          true
+        ).catch(() => {});
+      }
+    };
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') flushQueuedSaves();
+    };
+    window.addEventListener('pagehide', flushQueuedSaves);
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      window.removeEventListener('pagehide', flushQueuedSaves);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
+  }, [executeSerializedSave]);
 
   const handleRetryFailedSaves = useCallback(async () => {
     const entries = Array.from(failedPayloadsRef.current.values());
@@ -467,6 +508,7 @@ export default function App() {
           semesterId={session.semesterId}
           route={route}
           saveState={saveState}
+          storageMode={session.storageMode}
           onRetrySave={handleRetryFailedSaves}
           onNavigate={navigate}
           onLogout={handleLogout}

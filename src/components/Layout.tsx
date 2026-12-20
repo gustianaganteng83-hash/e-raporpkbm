@@ -47,6 +47,7 @@ interface LayoutProps {
   semesterId: string;
   route: ActiveRoute;
   saveState: SaveState;
+  storageMode: 'firestore' | 'server' | 'local';
   onRetrySave?: () => void;
   onNavigate: (route: ActiveRoute) => void;
   onLogout: () => void;
@@ -60,6 +61,7 @@ export const Layout: React.FC<LayoutProps> = ({
   semesterId,
   route,
   saveState,
+  storageMode,
   onRetrySave,
   onNavigate,
   onLogout,
@@ -67,6 +69,7 @@ export const Layout: React.FC<LayoutProps> = ({
 }) => {
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [localBannerDismissed, setLocalBannerDismissed] = useState(false);
   const [openGroups, setOpenGroups] = useState<Record<string, boolean>>({
     mapel: true,
     wali: true,
@@ -512,6 +515,39 @@ export const Layout: React.FC<LayoutProps> = ({
 
         {/* Page Viewport */}
         <main className="flex-1 p-4 lg:p-6 max-w-[1440px] w-full mx-auto">
+          {storageMode === 'local' && !localBannerDismissed && (
+            <div
+              role="note"
+              className="mb-4 px-4 py-2.5 bg-amber-50 border border-amber-200 rounded-md flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-amber-900 no-print"
+            >
+              <div className="flex items-start gap-2">
+                <AlertCircle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                <span>
+                  <strong>Mode Browser Lokal (IndexedDB):</strong> Data tersimpan di browser pada link ini saja dan akan tampak kosong jika dibuka di link baru atau perangkat lain.
+                  {isOperator ? ' Gunakan Backup Data atau aktifkan Cloud Firestore untuk sinkronisasi.' : ''}
+                </span>
+              </div>
+              <div className="flex items-center gap-2 shrink-0 pl-6 sm:pl-0">
+                {isOperator && (
+                  <button
+                    type="button"
+                    onClick={() => onNavigate({ page: 'settings', section: 'backup' })}
+                    className="px-2.5 py-1 bg-white border border-amber-300 rounded font-medium text-amber-900 hover:bg-amber-100 cursor-pointer whitespace-nowrap"
+                  >
+                    Backup / Pulihkan
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setLocalBannerDismissed(true)}
+                  aria-label="Tutup pemberitahuan penyimpanan"
+                  className="p-1 text-amber-700 hover:text-amber-900 cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+          )}
           {children}
         </main>
       </div>

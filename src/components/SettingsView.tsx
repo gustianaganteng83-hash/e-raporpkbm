@@ -883,8 +883,8 @@ const AccountSettingsPanel: React.FC<{
             </strong>
             .{' '}
             {storageMode === 'local'
-              ? 'Pada hosting statis (seperti Vercel tanpa backend server), seluruh data disimpan di browser ini (IndexedDB) agar aplikasi tetap dapat dibuka dan data tidak hilang saat refresh. Untuk sinkronisasi lintas perangkat, gunakan menu Backup Data (ekspor/impor JSON) atau aktifkan metode Email/Password di Firebase Console.'
-              : 'Setelah metode Email/Password diaktifkan di Firebase Console (Authentication → Sign-in method), aktifkan opsi di bawah lalu login ulang agar sinkronisasi langsung ke Cloud Firestore berjalan.'}
+              ? 'Pada hosting statis (seperti Vercel tanpa backend server), seluruh data disimpan di IndexedDB khusus pada link & browser ini saja. Jika membuka link deployment baru atau perangkat lain, data akan tampak kosong. Gunakan selalu SATU link utama yang sama, ekspor/impor file Backup Data (JSON), atau aktifkan Email/Password di Firebase Console untuk sinkronisasi otomatis ke Cloud Firestore.'
+              : 'Data tersimpan pada server host ini (terpisah antar domain/link berbeda, misalnya antara link preview dan link shared). Agar seluruh link dan perangkat selalu membaca data yang sama, aktifkan metode Email/Password di Firebase Console (Authentication → Sign-in method), centang opsi di bawah, lalu login ulang.'}
           </p>
           <label className="flex items-start gap-2.5 text-xs text-slate-700 cursor-pointer select-none py-1">
             <input
