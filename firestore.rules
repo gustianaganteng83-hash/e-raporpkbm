@@ -15,6 +15,10 @@ service cloud.firestore {
       return request.auth != null;
     }
 
+    function isBootstrapAvailable() {
+      return !exists(/databases/$(database)/documents/meta/bootstrap);
+    }
+
     function isOperator() {
       return isSignedIn() &&
         exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
@@ -33,11 +37,43 @@ service cloud.firestore {
       return isOperator() || isActiveTeacher();
     }
 
+    // One-time atomic bootstrap lock so only the very first operator setup can initialize admin role
+    match /meta/{docId} {
+      allow get: if isValidId(docId) && docId == 'bootstrap' && isSignedIn();
+      allow list: if false;
+      allow create: if isValidId(docId) && docId == 'bootstrap' && isSignedIn() &&
+        isBootstrapAvailable() &&
+        request.resource.data.operatorUid == request.auth.uid &&
+        request.resource.data.keys().hasAll(['operatorUid', 'initializedAt']) &&
+        request.resource.data.keys().hasOnly(['operatorUid', 'initializedAt']) &&
+        request.resource.data.initializedAt == request.time;
+      allow update, delete: if false;
+    }
+
     // Users: only operator can create/manage accounts; user can read own profile
+    // First-time atomic bootstrap allows creating the initial 'admin' operator only once when meta/bootstrap is absent
     match /users/{userId} {
       allow get: if isValidId(userId) && (isOperator() || (isSignedIn() && request.auth.uid == userId));
-      allow list: if isOperator();
-      allow create, update: if isValidId(userId) && isOperator() &&
+      allow list: if isOperator() || isActiveTeacher();
+      allow create: if isValidId(userId) &&
+        request.resource.data.username is string && request.resource.data.username.size() <= 50 &&
+        request.resource.data.fullName is string && request.resource.data.fullName.size() <= 120 &&
+        request.resource.data.role in ['operator', 'guru'] &&
+        request.resource.data.isActive is bool &&
+        (
+          isOperator() ||
+          (
+            isSignedIn() &&
+            request.auth.uid == userId &&
+            isBootstrapAvailable() &&
+            existsAfter(/databases/$(database)/documents/meta/bootstrap) &&
+            getAfter(/databases/$(database)/documents/meta/bootstrap).data.operatorUid == request.auth.uid &&
+            request.resource.data.username == 'admin' &&
+            request.resource.data.role == 'operator' &&
+            request.resource.data.isActive == true
+          )
+        );
+      allow update: if isValidId(userId) && isOperator() &&
         request.resource.data.username is string && request.resource.data.username.size() <= 50 &&
         request.resource.data.fullName is string && request.resource.data.fullName.size() <= 120 &&
         request.resource.data.role in ['operator', 'guru'] &&

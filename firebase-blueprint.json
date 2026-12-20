@@ -382,9 +382,20 @@
         "timestamp": { "type": "string", "maxLength": 40 }
       },
       "required": ["id", "userId", "action", "timestamp"]
+    },
+    "MetaBootstrap": {
+      "title": "MetaBootstrap",
+      "description": "Penanda atomik satu kali saat inisialisasi akun operator pertama di Cloud Firestore.",
+      "type": "object",
+      "properties": {
+        "operatorUid": { "type": "string", "maxLength": 128 },
+        "initializedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["operatorUid", "initializedAt"]
     }
   },
   "firestore": {
+    "/meta/{docId}": { "schema": "MetaBootstrap", "description": "Kunci bootstrap satu kali" },
     "/users/{userId}": { "schema": "User", "description": "Akun Operator dan Guru" },
     "/students/{studentId}": { "schema": "Student", "description": "Data peserta didik" },
     "/classes/{classId}": { "schema": "ClassRoom", "description": "Data kelas" },

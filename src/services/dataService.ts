@@ -1,12 +1,9 @@
 import {
   collection,
-  doc,
   getDocs,
   limit,
   query,
-  writeBatch,
 } from 'firebase/firestore';
-import { signInWithEmailAndPassword } from 'firebase/auth';
 import type {
   ERaporDatabase,
   SafeUser,
@@ -14,7 +11,6 @@ import type {
   UserAccount,
 } from '../types';
 import { auth, db, handleFirestoreError, OperationType, testConnection } from '../lib/firebase';
-import { usernameToInternalEmail } from '../utils/crypto';
 import { createSeedDatabase } from './seedData';
 import {
   clearLocalSession,
@@ -28,6 +24,22 @@ import {
   readOrSeedLocalDb,
   stripUserSecrets,
 } from './localDb';
+import {
+  bootstrapAdminInFirebase,
+  clearFirestoreCacheAndSignOut,
+  firestoreChangeOwnPassword,
+  firestoreDeleteUser,
+  firestoreUpsertUser,
+  isCachedPasswordLoginDisabled,
+  loadDatabaseFromFirestore,
+  probeAndSignInFirebase,
+  pushFullDatabaseToFirestore,
+  readFirestoreContext,
+  saveCollectionToFirestore,
+  saveFirestoreContext,
+  setCachedPasswordLoginDisabled,
+  waitForAuthReady,
+} from './firestoreSync';
 
 export interface PublicBootstrapInfo {
   initialized: boolean;
@@ -38,33 +50,15 @@ export interface PublicBootstrapInfo {
   semesters: { id: string; label: 'Ganjil' | 'Genap'; academicYearId: string; isActive: boolean }[];
 }
 
-const FIRESTORE_COLLECTIONS: (keyof Omit<ERaporDatabase, 'institution_settings'>)[] = [
-  'users',
-  'students',
-  'classes',
-  'subjects',
-  'teacher_assignments',
-  'academic_years',
-  'semesters',
-  'assessment_weights',
-  'summative_assessments',
-  'summative_scores',
-  'sas_scores',
-  'grade_submissions',
-  'attendance',
-  'teacher_notes',
-  'achievements',
-  'cocurricular',
-  'extracurricular',
-  'extracurricular_members',
-  'report_cards',
-  'activity_logs',
-];
-
 let detectedBackendMode: 'server' | 'local' | null = null;
+let activeStorageMode: 'firestore' | 'server' | 'local' = 'server';
 
 export function getDetectedBackendMode(): 'server' | 'local' {
   return detectedBackendMode || 'server';
+}
+
+export function getActiveStorageMode(): 'firestore' | 'server' | 'local' {
+  return activeStorageMode;
 }
 
 async function apiFetch<T>(
@@ -167,16 +161,20 @@ export async function ensureBootstrappedAndGetPublic(): Promise<PublicBootstrapI
     throw new Error(`${probe.message} Silakan coba muat ulang halaman.`);
   }
 
-  // Static deployment fallback (e.g. Vercel without Express backend): use IndexedDB instead of 404 crash
+  // Static deployment fallback (e.g. Vercel without Express backend)
   detectedBackendMode = 'local';
   return buildPublicInfoFromLocalDb();
 }
 
+// Legacy toggle helpers retained for backward compatibility with existing UI references
 const FIREBASE_EMAIL_AUTH_KEY = 'erapor_firebase_email_auth_enabled';
 
 export function isFirebaseEmailAuthEnabled(): boolean {
   try {
-    return typeof window !== 'undefined' && window.localStorage.getItem(FIREBASE_EMAIL_AUTH_KEY) === '1';
+    return (
+      !isCachedPasswordLoginDisabled() ||
+      (typeof window !== 'undefined' && window.localStorage.getItem(FIREBASE_EMAIL_AUTH_KEY) === '1')
+    );
   } catch {
     return false;
   }
@@ -184,6 +182,7 @@ export function isFirebaseEmailAuthEnabled(): boolean {
 
 export function setFirebaseEmailAuthEnabled(enabled: boolean): void {
   try {
+    if (enabled) setCachedPasswordLoginDisabled(false);
     if (typeof window !== 'undefined') {
       if (enabled) {
         window.localStorage.setItem(FIREBASE_EMAIL_AUTH_KEY, '1');
@@ -196,6 +195,22 @@ export function setFirebaseEmailAuthEnabled(enabled: boolean): void {
   }
 }
 
+function pickValidYearAndSemester(
+  database: ERaporDatabase,
+  preferredYearId?: string,
+  preferredSemId?: string
+) {
+  const yearId =
+    preferredYearId && database.academic_years.some((y) => y.id === preferredYearId)
+      ? preferredYearId
+      : database.academic_years.find((y) => y.isActive)?.id || database.academic_years[0]?.id || '';
+  const semesterId =
+    preferredSemId && database.semesters.some((s) => s.id === preferredSemId)
+      ? preferredSemId
+      : database.semesters.find((s) => s.isActive)?.id || database.semesters[0]?.id || '';
+  return { yearId, semesterId };
+}
+
 export async function loginWithUsername(params: {
   username: string;
   password: string;
@@ -204,23 +219,76 @@ export async function loginWithUsername(params: {
 }): Promise<{ session: SessionInfo; database: ERaporDatabase }> {
   const { username, password, academicYearId, semesterId } = params;
 
+  // 1. Always attempt Cloud Firestore Auth FIRST (no per-device localStorage gate)
+  //    so Guru accounts created by Operator work seamlessly on HP & any other computer.
+  const fbProbe = await probeAndSignInFirebase(username, password);
+  if (fbProbe.status === 'signed_in') {
+    const loaded = await loadDatabaseFromFirestore(fbProbe.uid);
+    const { yearId, semesterId: semId } = pickValidYearAndSemester(
+      loaded.database,
+      academicYearId,
+      semesterId
+    );
+    saveFirestoreContext(yearId, semId);
+    activeStorageMode = 'firestore';
+    return {
+      session: {
+        user: loaded.user,
+        academicYearId: yearId,
+        semesterId: semId,
+        storageMode: 'firestore',
+      },
+      database: loaded.database,
+    };
+  }
+
+  // 2. Fallback to existing local IndexedDB (Vercel static) or Express server mode
   if (detectedBackendMode === 'local') {
-    const res = await localLogin(params);
-    let storageMode: 'firestore' | 'local' = 'local';
-    if (isFirebaseEmailAuthEnabled()) {
-      try {
-        await signInWithEmailAndPassword(auth, usernameToInternalEmail(username), password);
-        storageMode = 'firestore';
-      } catch {
-        storageMode = 'local';
+    const res = await localLogin(params).catch((err) => {
+      if (fbProbe.status === 'disabled') {
+        throw err;
+      }
+      throw new Error(
+        'Username atau password salah, atau akun belum tersedia di perangkat ini.'
+      );
+    });
+
+    // One-time seamless migration: if Firebase Email/Password IS enabled and 'admin' verified locally,
+    // automatically bootstrap Cloud Firestore with the operator's existing local data!
+    if (
+      fbProbe.status === 'not_found_or_wrong' &&
+      res.user.username === 'admin' &&
+      res.user.role === 'operator'
+    ) {
+      const boot = await bootstrapAdminInFirebase(username, password, res.user, res.database);
+      if (boot.ok) {
+        const loaded = await loadDatabaseFromFirestore(boot.uid);
+        const { yearId, semesterId: semId } = pickValidYearAndSemester(
+          loaded.database,
+          academicYearId,
+          semesterId
+        );
+        saveFirestoreContext(yearId, semId);
+        activeStorageMode = 'firestore';
+        return {
+          session: {
+            user: loaded.user,
+            academicYearId: yearId,
+            semesterId: semId,
+            storageMode: 'firestore',
+          },
+          database: loaded.database,
+        };
       }
     }
+
+    activeStorageMode = 'local';
     return {
       session: {
         user: res.user,
         academicYearId: res.academicYearId,
         semesterId: res.semesterId,
-        storageMode,
+        storageMode: 'local',
       },
       database: res.database,
     };
@@ -237,27 +305,45 @@ export async function loginWithUsername(params: {
     body: JSON.stringify({ username, password, academicYearId, semesterId }),
   });
 
-  // Only attempt Firebase Auth Email/Password sign-in once explicitly opted in after enabling in Firebase Console
-  let storageMode: 'firestore' | 'server' = 'server';
-  if (isFirebaseEmailAuthEnabled()) {
-    try {
-      const internalEmail = usernameToInternalEmail(username);
-      await signInWithEmailAndPassword(auth, internalEmail, password);
-      storageMode = 'firestore';
-    } catch {
-      storageMode = 'server';
+  const database = await apiFetch<ERaporDatabase>('/api/db', {}, authRes.token);
+
+  // One-time bootstrap if Firebase Email/Password IS enabled and operator 'admin' verified on server
+  if (
+    fbProbe.status === 'not_found_or_wrong' &&
+    authRes.user.username === 'admin' &&
+    authRes.user.role === 'operator'
+  ) {
+    const boot = await bootstrapAdminInFirebase(username, password, authRes.user, database);
+    if (boot.ok) {
+      const loaded = await loadDatabaseFromFirestore(boot.uid);
+      const { yearId, semesterId: semId } = pickValidYearAndSemester(
+        loaded.database,
+        authRes.academicYearId || academicYearId,
+        authRes.semesterId || semesterId
+      );
+      saveFirestoreContext(yearId, semId);
+      activeStorageMode = 'firestore';
+      return {
+        session: {
+          user: loaded.user,
+          academicYearId: yearId,
+          semesterId: semId,
+          token: authRes.token,
+          storageMode: 'firestore',
+        },
+        database: loaded.database,
+      };
     }
   }
 
-  const database = await apiFetch<ERaporDatabase>('/api/db', {}, authRes.token);
-
+  activeStorageMode = 'server';
   return {
     session: {
       user: authRes.user,
       academicYearId: authRes.academicYearId || academicYearId,
       semesterId: authRes.semesterId || semesterId,
       token: authRes.token,
-      storageMode,
+      storageMode: 'server',
     },
     database,
   };
@@ -267,6 +353,34 @@ export async function restoreSessionFromServer(): Promise<{
   session: SessionInfo;
   database: ERaporDatabase;
 } | null> {
+  // 1. Restore active Cloud Firestore session if present (works across reloads & new tabs on HP/Laptop)
+  try {
+    await waitForAuthReady();
+    if (auth.currentUser) {
+      const loaded = await loadDatabaseFromFirestore(auth.currentUser.uid);
+      const ctx = readFirestoreContext();
+      const { yearId, semesterId } = pickValidYearAndSemester(
+        loaded.database,
+        ctx.academicYearId,
+        ctx.semesterId
+      );
+      activeStorageMode = 'firestore';
+      return {
+        session: {
+          user: loaded.user,
+          academicYearId: yearId,
+          semesterId,
+          storageMode: 'firestore',
+        },
+        database: loaded.database,
+      };
+    }
+  } catch {
+    // If Firebase user was revoked/deleted, sign out cleanly and continue to local/server check
+    await clearFirestoreCacheAndSignOut();
+  }
+
+  // 2. Static deployment local IndexedDB session fallback
   if (detectedBackendMode === 'local') {
     try {
       const sess = readLocalSession();
@@ -278,22 +392,18 @@ export async function restoreSessionFromServer(): Promise<{
         return null;
       }
       const { passwordHash: _h, passwordSalt: _s, ...safeUser } = user;
-      const fallbackYearId =
-        localDb.academic_years.find((y) => y.isActive)?.id || localDb.academic_years[0]?.id || '';
-      const fallbackSemId =
-        localDb.semesters.find((s) => s.isActive)?.id || localDb.semesters[0]?.id || '';
+      const { yearId, semesterId } = pickValidYearAndSemester(
+        localDb,
+        sess.academicYearId,
+        sess.semesterId
+      );
+      activeStorageMode = 'local';
       return {
         session: {
           user: safeUser,
-          academicYearId:
-            sess.academicYearId && localDb.academic_years.some((y) => y.id === sess.academicYearId)
-              ? sess.academicYearId
-              : fallbackYearId,
-          semesterId:
-            sess.semesterId && localDb.semesters.some((s) => s.id === sess.semesterId)
-              ? sess.semesterId
-              : fallbackSemId,
-          storageMode: auth.currentUser ? 'firestore' : 'local',
+          academicYearId: yearId,
+          semesterId,
+          storageMode: 'local',
         },
         database: stripUserSecrets(localDb),
       };
@@ -302,6 +412,7 @@ export async function restoreSessionFromServer(): Promise<{
     }
   }
 
+  // 3. Express server HttpOnly cookie session
   try {
     const me = await apiFetch<{
       authenticated: boolean;
@@ -311,20 +422,18 @@ export async function restoreSessionFromServer(): Promise<{
     }>('/api/auth/me');
     if (!me.authenticated || !me.user) return null;
     const database = await apiFetch<ERaporDatabase>('/api/db');
-    const fallbackYearId =
-      database.academic_years.find((y) => y.isActive)?.id ||
-      database.academic_years[0]?.id ||
-      '';
-    const fallbackSemId =
-      database.semesters.find((s) => s.isActive)?.id ||
-      database.semesters[0]?.id ||
-      '';
+    const { yearId, semesterId } = pickValidYearAndSemester(
+      database,
+      me.academicYearId,
+      me.semesterId
+    );
+    activeStorageMode = 'server';
     return {
       session: {
         user: me.user,
-        academicYearId: me.academicYearId || fallbackYearId,
-        semesterId: me.semesterId || fallbackSemId,
-        storageMode: auth.currentUser ? 'firestore' : 'server',
+        academicYearId: yearId,
+        semesterId,
+        storageMode: 'server',
       },
       database,
     };
@@ -343,11 +452,8 @@ export async function logoutSession(token?: string): Promise<void> {
       // ignore logout network errors
     }
   }
-  try {
-    await auth.signOut();
-  } catch {
-    // ignore
-  }
+  await clearFirestoreCacheAndSignOut();
+  activeStorageMode = detectedBackendMode || 'server';
 }
 
 export async function saveCollectionToBackend<K extends keyof ERaporDatabase>(
@@ -355,6 +461,10 @@ export async function saveCollectionToBackend<K extends keyof ERaporDatabase>(
   data: ERaporDatabase[K],
   token?: string
 ): Promise<void> {
+  if (activeStorageMode === 'firestore') {
+    await saveCollectionToFirestore(collectionName, data);
+    return;
+  }
   if (detectedBackendMode === 'local') {
     await localSaveCollection(collectionName, data);
     return;
@@ -374,6 +484,9 @@ export async function upsertUserAccount(
   password: string | undefined,
   token?: string
 ): Promise<SafeUser[]> {
+  if (activeStorageMode === 'firestore') {
+    return firestoreUpsertUser(user, password);
+  }
   if (detectedBackendMode === 'local') {
     return localUpsertUser(user, password);
   }
@@ -389,6 +502,9 @@ export async function upsertUserAccount(
 }
 
 export async function deleteUserAccount(userId: string, token?: string): Promise<SafeUser[]> {
+  if (activeStorageMode === 'firestore') {
+    return firestoreDeleteUser(userId);
+  }
   if (detectedBackendMode === 'local') {
     return localDeleteUser(userId);
   }
@@ -404,6 +520,15 @@ export async function changePassword(
   params: { currentPassword?: string; newPassword: string; userId?: string },
   token?: string
 ): Promise<void> {
+  if (activeStorageMode === 'firestore') {
+    if (params.userId && auth.currentUser && params.userId !== auth.currentUser.uid) {
+      throw new Error(
+        'Pada mode Cloud Firestore, setiap pengguna mengganti password akunnya sendiri melalui menu Pengaturan Akun.'
+      );
+    }
+    await firestoreChangeOwnPassword(params.currentPassword || '', params.newPassword);
+    return;
+  }
   if (detectedBackendMode === 'local') {
     await localChangePassword(params);
     return;
@@ -422,6 +547,16 @@ export async function restoreBackupToBackend(
   backup: Partial<ERaporDatabase>,
   token?: string
 ): Promise<ERaporDatabase> {
+  if (activeStorageMode === 'firestore') {
+    if (!backup || !backup.institution_settings) {
+      throw new Error('File backup tidak valid.');
+    }
+    const currentUid = auth.currentUser?.uid;
+    if (!currentUid) throw new Error('Sesi cloud berakhir.');
+    await pushFullDatabaseToFirestore(backup as ERaporDatabase, currentUid);
+    const loaded = await loadDatabaseFromFirestore(currentUid);
+    return loaded.database;
+  }
   if (detectedBackendMode === 'local') {
     return localRestoreBackup(backup);
   }
@@ -436,42 +571,10 @@ export async function restoreBackupToBackend(
   return res.db;
 }
 
-// Explicit sync helper to push entire dataset to Cloud Firestore once Firebase Auth Email/Password is active
-export async function syncDatabaseToFirestore(database: ERaporDatabase): Promise<{ synced: number }> {
-  if (!auth.currentUser) {
-    throw new Error(
-      'Sesi Firebase Auth belum aktif. Aktifkan metode login Email/Password di Firebase Console terlebih dahulu lalu login ulang.'
-    );
-  }
-  let synced = 0;
-  try {
-    const settingsBatch = writeBatch(db);
-    settingsBatch.set(doc(db, 'institution_settings', 'default'), database.institution_settings);
-    await settingsBatch.commit();
-    synced += 1;
-
-    for (const colName of FIRESTORE_COLLECTIONS) {
-      const items = database[colName];
-      if (!Array.isArray(items) || items.length === 0) continue;
-      const chunkSize = 400;
-      for (let i = 0; i < items.length; i += chunkSize) {
-        const batch = writeBatch(db);
-        const slice = items.slice(i, i + chunkSize);
-        for (const item of slice as any[]) {
-          if (!item?.id) continue;
-          const clean = { ...item };
-          delete clean.passwordHash;
-          delete clean.passwordSalt;
-          batch.set(doc(db, String(colName), String(item.id)), clean);
-          synced += 1;
-        }
-        await batch.commit();
-      }
-    }
-    return { synced };
-  } catch (err) {
-    handleFirestoreError(err, OperationType.WRITE, 'sync_database');
-  }
+export async function syncDatabaseToFirestore(
+  database: ERaporDatabase
+): Promise<{ synced: number; skippedLegacyUsers: string[] }> {
+  return pushFullDatabaseToFirestore(database);
 }
 
 export async function checkFirestoreSnapshotCounts(): Promise<Record<string, number>> {

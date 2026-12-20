@@ -282,7 +282,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   // 4. DATA GURU (Operator creates accounts with hashed passwords)
   // ------------------------------------------------------------------
   if (section === 'teachers') {
-    return <TeachersSettingsPanel db={db} token={token} onUsersChanged={onUsersChanged} onToast={onToast} />;
+    return <TeachersSettingsPanel db={db} token={token} storageMode={storageMode} onUsersChanged={onUsersChanged} onToast={onToast} />;
   }
 
   // ------------------------------------------------------------------
@@ -365,9 +365,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 const TeachersSettingsPanel: React.FC<{
   db: ERaporDatabase;
   token?: string;
+  storageMode: 'firestore' | 'server' | 'local';
   onUsersChanged: (users: SafeUser[]) => void;
   onToast: (t: 'success' | 'error' | 'info', msg: string) => void;
-}> = ({ db, token, onUsersChanged, onToast }) => {
+}> = ({ db, token, storageMode, onUsersChanged, onToast }) => {
   const [formOpen, setFormOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [form, setForm] = useState({
@@ -423,7 +424,13 @@ const TeachersSettingsPanel: React.FC<{
       <div className="flex items-center justify-between gap-3">
         <div>
           <h1 className="text-lg font-bold text-slate-900">Data Guru &amp; Akun Pengguna</h1>
-          <p className="text-xs text-slate-500 mt-0.5">Buat akun guru menggunakan username dan password (disimpan terenkripsi scrypt).</p>
+          <p className="text-xs text-slate-500 mt-0.5">
+            {storageMode === 'firestore'
+              ? 'Akun tersinkron otomatis ke Cloud Firestore — langsung bisa digunakan login dari HP maupun komputer lain.'
+              : storageMode === 'local'
+                ? 'Perhatian: mode browser lokal aktif — akun baru hanya tersimpan di browser ini dan belum bisa login di HP/komputer lain. Aktifkan Email/Password di Firebase Console agar langsung tersinkron.'
+                : 'Buat akun guru menggunakan username dan password (disimpan terenkripsi scrypt).'}
+          </p>
         </div>
         <button type="button" onClick={() => { setEditingId(null); setForm({ username: '', fullName: '', nip: '-', phone: '', role: 'guru', homeroomClassId: '', password: '', isActive: true }); setFormOpen((v) => !v); }} className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium bg-[#0D6EFD] text-white rounded hover:bg-[#0B5ED7] cursor-pointer">
           <Plus className="w-4 h-4" /> Tambah Akun Guru
@@ -835,7 +842,14 @@ const AccountSettingsPanel: React.FC<{
     setSyncing(true);
     try {
       const res = await syncDatabaseToFirestore(db);
-      onToast('success', `Berhasil menyinkronkan ${res.synced} dokumen ke Cloud Firestore.`);
+      if (res.skippedLegacyUsers.length > 0) {
+        onToast(
+          'info',
+          `Berhasil menyinkronkan ${res.synced} data ke Cloud Firestore. Silakan daftarkan ulang ${res.skippedLegacyUsers.length} akun guru lama di menu Data Guru agar bisa login dari HP/komputer lain.`
+        );
+      } else {
+        onToast('success', `Berhasil menyinkronkan ${res.synced} dokumen ke Cloud Firestore.`);
+      }
     } catch (err) {
       onToast('error', err instanceof Error ? err.message : 'Sinkronisasi Firestore gagal.');
     } finally {
@@ -882,9 +896,11 @@ const AccountSettingsPanel: React.FC<{
                   : 'Penyimpanan Server Persisten (siap disinkronkan ke Firestore)'}
             </strong>
             .{' '}
-            {storageMode === 'local'
-              ? 'Pada hosting statis (seperti Vercel tanpa backend server), seluruh data disimpan di IndexedDB khusus pada link & browser ini saja. Jika membuka link deployment baru atau perangkat lain, data akan tampak kosong. Gunakan selalu SATU link utama yang sama, ekspor/impor file Backup Data (JSON), atau aktifkan Email/Password di Firebase Console untuk sinkronisasi otomatis ke Cloud Firestore.'
-              : 'Data tersimpan pada server host ini (terpisah antar domain/link berbeda, misalnya antara link preview dan link shared). Agar seluruh link dan perangkat selalu membaca data yang sama, aktifkan metode Email/Password di Firebase Console (Authentication → Sign-in method), centang opsi di bawah, lalu login ulang.'}
+            {storageMode === 'firestore'
+              ? 'Seluruh akun guru, siswa, kelas, nilai, dan pengaturan sudah tersinkron otomatis ke Cloud Firestore sehingga langsung bisa dibuka dan login dari HP maupun komputer lain.'
+              : storageMode === 'local'
+                ? 'Saat ini Email/Password di Firebase Console (proyek gen-lang-client-0335026026) belum diaktifkan, sehingga akun guru dan data di Vercel masih tersimpan lokal di browser ini saja dan belum terbaca di HP/komputer lain. Buka Firebase Console → Authentication → Sign-in method → aktifkan Email/Password, lalu login ulang sebagai Operator (admin) untuk sinkronisasi otomatis ke semua perangkat.'
+                : 'Data tersimpan pada server host ini. Agar akun guru dan data langsung terbaca di Vercel, HP, maupun komputer lain, buka Firebase Console (gen-lang-client-0335026026) → Authentication → Sign-in method → aktifkan Email/Password, lalu login ulang sebagai Operator (admin).'}
           </p>
           <label className="flex items-start gap-2.5 text-xs text-slate-700 cursor-pointer select-none py-1">
             <input

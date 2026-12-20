@@ -523,8 +523,8 @@ export const Layout: React.FC<LayoutProps> = ({
               <div className="flex items-start gap-2">
                 <AlertCircle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
                 <span>
-                  <strong>Mode Browser Lokal (IndexedDB):</strong> Data tersimpan di browser pada link ini saja dan akan tampak kosong jika dibuka di link baru atau perangkat lain.
-                  {isOperator ? ' Gunakan Backup Data atau aktifkan Cloud Firestore untuk sinkronisasi.' : ''}
+                  <strong>Mode Browser Lokal (IndexedDB):</strong> Akun guru dan data siswa hanya tersimpan di browser ini saja (belum bisa login di HP/komputer lain).
+                  {isOperator ? ' Aktifkan Email/Password di Firebase Console agar langsung tersinkron ke semua perangkat, atau gunakan Backup Data.' : ''}
                 </span>
               </div>
               <div className="flex items-center gap-2 shrink-0 pl-6 sm:pl-0">
