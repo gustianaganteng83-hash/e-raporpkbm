@@ -6,6 +6,10 @@ import {
   evaluateSubmissionReadiness,
   SUBMISSION_STATUS_LABEL,
 } from '../utils/grading';
+import {
+  canUserAccessSubject,
+  getAuthorizedClasses,
+} from '../utils/access';
 
 interface SubjectListViewProps {
   db: ERaporDatabase;
@@ -23,16 +27,16 @@ export const SubjectListView: React.FC<SubjectListViewProps> = ({
   const [classFilter, setClassFilter] = useState<string>('all');
   const [search, setSearch] = useState('');
 
-  const availableSubjects =
-    user.role === 'operator'
-      ? db.subjects
-      : db.subjects.filter(
-          (s) =>
-            s.teacherId === user.id ||
-            db.teacher_assignments.some(
-              (ta) => ta.teacherId === user.id && ta.subjectId === s.id
-            )
-        );
+  const authorizedClasses = getAuthorizedClasses(
+    user,
+    db.classes,
+    db.subjects,
+    db.teacher_assignments
+  );
+
+  const availableSubjects = db.subjects.filter((s) =>
+    canUserAccessSubject(user, s, db.classes, db.subjects, db.teacher_assignments)
+  );
 
   const filtered = availableSubjects
     .filter((s) => (classFilter === 'all' ? true : s.classId === classFilter))
@@ -80,7 +84,7 @@ export const SubjectListView: React.FC<SubjectListViewProps> = ({
             className="px-3 py-2 text-sm border border-slate-300 rounded bg-white outline-none focus:border-[#0D6EFD] cursor-pointer"
           >
             <option value="all">Semua Kelas</option>
-            {db.classes.map((c) => (
+            {authorizedClasses.map((c) => (
               <option key={c.id} value={c.id}>
                 {c.name}
               </option>

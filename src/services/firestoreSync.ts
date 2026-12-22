@@ -29,6 +29,7 @@ import type {
 } from '../types';
 import { auth, db, handleFirestoreError, OperationType } from '../lib/firebase';
 import { usernameToInternalEmail } from '../utils/crypto';
+import { filterDatabaseForUser, normalizeAssignedClassIds } from '../utils/access';
 import { DEFAULT_INSTITUTION_SETTINGS } from './seedData';
 
 const SECONDARY_APP_NAME = 'erapor_account_creator';
@@ -323,9 +324,18 @@ export async function loadDatabaseFromFirestore(uid: string): Promise<{
       database.users = [userProfile];
     }
 
+    const scopedDb = filterDatabaseForUser(database, userProfile) as unknown as ERaporDatabase;
+    // Update diff cache against the scoped records this user actually holds so saves NEVER delete unseen classes
+    for (const colName of FIRESTORE_COLLECTIONS) {
+      const scopedItems = (scopedDb as any)[colName];
+      if (Array.isArray(scopedItems)) {
+        updateCacheForCollection(colName, scopedItems as Record<string, unknown>[]);
+      }
+    }
+
     return {
       user: userProfile,
-      database: database as unknown as ERaporDatabase,
+      database: scopedDb,
     };
   } catch (err) {
     handleFirestoreError(err, OperationType.LIST, 'load_database');
@@ -466,6 +476,8 @@ export async function firestoreUpsertUser(
       await signOut(secondaryAuth).catch(() => {});
     }
 
+    const homeroomClassId = (userInput.homeroomClassId || '').trim();
+    const assignedClassIds = normalizeAssignedClassIds(userInput.assignedClassIds, homeroomClassId);
     const profile: SafeUser = {
       id: newUid,
       username: cleanUsername,
@@ -474,7 +486,8 @@ export async function firestoreUpsertUser(
       role: userInput.role === 'operator' ? 'operator' : 'guru',
       isActive: Boolean(userInput.isActive ?? true),
       phone: (userInput.phone || '').trim(),
-      homeroomClassId: (userInput.homeroomClassId || '').trim(),
+      homeroomClassId,
+      assignedClassIds,
       createdAt: now,
       updatedAt: now,
     };
@@ -490,6 +503,13 @@ export async function firestoreUpsertUser(
         'Pada mode Cloud Firestore, Operator tidak dapat menimpa password akun lain langsung dari browser. Kosongkan kolom password untuk memperbarui profil guru, atau minta guru mengganti password sendiri lewat Pengaturan Akun.'
       );
     }
+    const homeroomClassId = (userInput.homeroomClassId || '').trim();
+    const assignedClassIds = normalizeAssignedClassIds(
+      Array.isArray(userInput.assignedClassIds)
+        ? userInput.assignedClassIds
+        : (existingDoc.assignedClassIds as string[] | undefined),
+      homeroomClassId
+    );
     const updatedProfile: SafeUser = {
       id: userInput.id,
       username: cleanUsername,
@@ -498,7 +518,8 @@ export async function firestoreUpsertUser(
       role: userInput.role === 'operator' ? 'operator' : 'guru',
       isActive: Boolean(userInput.isActive ?? true),
       phone: (userInput.phone || '').trim(),
-      homeroomClassId: (userInput.homeroomClassId || '').trim(),
+      homeroomClassId,
+      assignedClassIds,
       createdAt: String(existingDoc.createdAt || now),
       updatedAt: now,
     };

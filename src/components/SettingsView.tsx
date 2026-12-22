@@ -378,13 +378,27 @@ const TeachersSettingsPanel: React.FC<{
     phone: '',
     role: 'guru' as 'operator' | 'guru',
     homeroomClassId: '',
+    assignedClassIds: [] as string[],
     password: '',
     isActive: true,
   });
 
+  const toggleAssignedClass = (classId: string) => {
+    setForm((prev) => {
+      const exists = prev.assignedClassIds.includes(classId);
+      const next = exists
+        ? prev.assignedClassIds.filter((id) => id !== classId)
+        : [...prev.assignedClassIds, classId];
+      return { ...prev, assignedClassIds: next };
+    });
+  };
+
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
+      const mergedClasses = Array.from(
+        new Set([...form.assignedClassIds, ...(form.homeroomClassId ? [form.homeroomClassId] : [])])
+      );
       const users = await upsertUserAccount(
         {
           id: editingId || generateId('usr'),
@@ -394,6 +408,7 @@ const TeachersSettingsPanel: React.FC<{
           phone: form.phone.trim(),
           role: form.role,
           homeroomClassId: form.homeroomClassId,
+          assignedClassIds: form.role === 'guru' ? mergedClasses : [],
           isActive: form.isActive,
         },
         form.password || undefined,
@@ -402,7 +417,7 @@ const TeachersSettingsPanel: React.FC<{
       onUsersChanged(users);
       setFormOpen(false);
       setEditingId(null);
-      setForm({ username: '', fullName: '', nip: '-', phone: '', role: 'guru', homeroomClassId: '', password: '', isActive: true });
+      setForm({ username: '', fullName: '', nip: '-', phone: '', role: 'guru', homeroomClassId: '', assignedClassIds: [], password: '', isActive: true });
       onToast('success', editingId ? 'Akun berhasil diperbarui.' : 'Akun guru baru berhasil dibuat.');
     } catch (err) {
       onToast('error', err instanceof Error ? err.message : 'Gagal menyimpan akun.');
@@ -429,10 +444,10 @@ const TeachersSettingsPanel: React.FC<{
               ? 'Akun tersinkron otomatis ke Cloud Firestore — langsung bisa digunakan login dari HP maupun komputer lain.'
               : storageMode === 'local'
                 ? 'Perhatian: mode browser lokal aktif — akun baru hanya tersimpan di browser ini dan belum bisa login di HP/komputer lain. Aktifkan Email/Password di Firebase Console agar langsung tersinkron.'
-                : 'Buat akun guru menggunakan username dan password (disimpan terenkripsi scrypt).'}
+                : 'Buat akun guru, atur kelas tanggung jawab, dan kelola status aktif akun (disimpan terenkripsi scrypt).'}
           </p>
         </div>
-        <button type="button" onClick={() => { setEditingId(null); setForm({ username: '', fullName: '', nip: '-', phone: '', role: 'guru', homeroomClassId: '', password: '', isActive: true }); setFormOpen((v) => !v); }} className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium bg-[#0D6EFD] text-white rounded hover:bg-[#0B5ED7] cursor-pointer">
+        <button type="button" onClick={() => { setEditingId(null); setForm({ username: '', fullName: '', nip: '-', phone: '', role: 'guru', homeroomClassId: '', assignedClassIds: [], password: '', isActive: true }); setFormOpen((v) => !v); }} className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium bg-[#0D6EFD] text-white rounded hover:bg-[#0B5ED7] cursor-pointer">
           <Plus className="w-4 h-4" /> Tambah Akun Guru
         </button>
       </div>
@@ -463,15 +478,53 @@ const TeachersSettingsPanel: React.FC<{
             </select>
           </div>
           <div>
-            <label className="block text-xs font-semibold text-slate-700 mb-1">Wali Kelas</label>
+            <label className="block text-xs font-semibold text-slate-700 mb-1">Wali Kelas Utama</label>
             <select value={form.homeroomClassId} onChange={(e) => setForm({ ...form, homeroomClassId: e.target.value })} className="w-full px-3 py-2 text-sm border border-slate-300 rounded bg-white">
               <option value="">- Bukan Wali Kelas -</option>
               {db.classes.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
             </select>
           </div>
-          <div className="sm:col-span-3 flex justify-end gap-2">
-            <button type="button" onClick={() => setFormOpen(false)} className="px-4 py-1.5 text-xs border border-slate-300 bg-white rounded cursor-pointer">Batal</button>
-            <button type="submit" className="px-4 py-1.5 text-xs font-medium bg-[#0E7C3A] text-white rounded cursor-pointer">Simpan Akun</button>
+          {form.role === 'guru' && (
+            <div className="sm:col-span-3 p-3 bg-white border border-slate-200 rounded space-y-2">
+              <div className="text-xs font-semibold text-slate-700">
+                Kelas Tanggung Jawab Guru (guru hanya dapat mengakses kelas yang dicentang)
+              </div>
+              {db.classes.length === 0 ? (
+                <p className="text-xs text-slate-500">Belum ada kelas. Tambahkan kelas di menu Pengaturan → Data Kelas.</p>
+              ) : (
+                <div className="flex flex-wrap gap-3">
+                  {db.classes.map((c) => {
+                    const checked = form.assignedClassIds.includes(c.id) || form.homeroomClassId === c.id;
+                    return (
+                      <label key={c.id} className="inline-flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() => toggleAssignedClass(c.id)}
+                          className="w-4 h-4 accent-[#0D6EFD]"
+                        />
+                        <span>{c.name}</span>
+                      </label>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
+          <div className="sm:col-span-3 flex flex-wrap items-center justify-between gap-2 pt-1">
+            <label className="inline-flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={form.isActive}
+                onChange={(e) => setForm({ ...form, isActive: e.target.checked })}
+                className="w-4 h-4 accent-[#0E7C3A]"
+              />
+              <span>Akun aktif (dapat login ke aplikasi)</span>
+            </label>
+            <div className="flex gap-2">
+              <button type="button" onClick={() => setFormOpen(false)} className="px-4 py-1.5 text-xs border border-slate-300 bg-white rounded cursor-pointer">Batal</button>
+              <button type="submit" className="px-4 py-1.5 text-xs font-medium bg-[#0E7C3A] text-white rounded cursor-pointer">Simpan Akun</button>
+            </div>
           </div>
         </form>
       )}
@@ -483,19 +536,37 @@ const TeachersSettingsPanel: React.FC<{
               <th className="py-2.5 px-3">Username</th>
               <th className="py-2.5 px-3">Nama Lengkap</th>
               <th className="py-2.5 px-3">Peran</th>
-              <th className="py-2.5 px-3">Wali Kelas</th>
+              <th className="py-2.5 px-3">Kelas Tanggung Jawab</th>
+              <th className="py-2.5 px-3 text-center">Status</th>
               <th className="py-2.5 px-3 text-right">Aksi</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-200">
             {db.users.map((u) => {
-              const cls = db.classes.find((c) => c.id === u.homeroomClassId);
+              const assignedIds = Array.from(
+                new Set([
+                  ...(u.homeroomClassId ? [u.homeroomClassId] : []),
+                  ...(Array.isArray(u.assignedClassIds) ? u.assignedClassIds : []),
+                  ...db.classes.filter((c) => c.homeroomTeacherId === u.id).map((c) => c.id),
+                ])
+              );
+              const classNames = assignedIds
+                .map((cid) => db.classes.find((c) => c.id === cid)?.name)
+                .filter(Boolean)
+                .join(', ');
               return (
                 <tr key={u.id} className="hover:bg-slate-50">
                   <td className="py-2.5 px-3 font-mono text-xs text-slate-800">{u.username}</td>
                   <td className="py-2.5 px-3 font-medium text-slate-900">{u.fullName}</td>
                   <td className="py-2.5 px-3 capitalize text-xs">{u.role}</td>
-                  <td className="py-2.5 px-3 text-xs text-slate-600">{cls?.name || '-'}</td>
+                  <td className="py-2.5 px-3 text-xs text-slate-600">
+                    {u.role === 'operator' ? 'Semua Kelas' : (classNames || '-')}
+                  </td>
+                  <td className="py-2.5 px-3 text-center text-xs">
+                    <span className={u.isActive ? 'text-emerald-700 font-medium' : 'text-red-600 font-medium'}>
+                      {u.isActive ? 'Aktif' : 'Nonaktif'}
+                    </span>
+                  </td>
                   <td className="py-2.5 px-3 text-right whitespace-nowrap">
                     <button
                       type="button"
@@ -508,6 +579,7 @@ const TeachersSettingsPanel: React.FC<{
                           phone: u.phone || '',
                           role: u.role,
                           homeroomClassId: u.homeroomClassId || '',
+                          assignedClassIds: assignedIds,
                           password: '',
                           isActive: u.isActive,
                         });

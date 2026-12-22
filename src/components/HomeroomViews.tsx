@@ -25,6 +25,11 @@ import {
   evaluateSubmissionReadiness,
   SUBMISSION_STATUS_LABEL,
 } from '../utils/grading';
+import {
+  ACCESS_DENIED_MESSAGE,
+  canUserAccessClass,
+  getAuthorizedClasses,
+} from '../utils/access';
 import { exportStudentsExcel, parseStudentsExcelFile } from '../utils/pdfExport';
 
 interface CommonProps {
@@ -92,12 +97,21 @@ export const StudentsView: React.FC<CommonProps> = ({
   };
   const [form, setForm] = useState<Omit<Student, 'id'>>(emptyForm);
 
-  const visibleClasses =
-    user.role === 'operator'
-      ? db.classes
-      : db.classes.filter((c) => c.homeroomTeacherId === user.id || db.subjects.some((s) => s.classId === c.id && s.teacherId === user.id));
+  const visibleClasses = useMemo(
+    () => getAuthorizedClasses(user, db.classes, db.subjects, db.teacher_assignments),
+    [user, db.classes, db.subjects, db.teacher_assignments]
+  );
+  const visibleClassIds = useMemo(
+    () => new Set(visibleClasses.map((c) => c.id)),
+    [visibleClasses]
+  );
 
-  const filtered = db.students
+  const authorizedStudents = useMemo(
+    () => db.students.filter((s) => user.role === 'operator' || visibleClassIds.has(s.classId)),
+    [db.students, user.role, visibleClassIds]
+  );
+
+  const filtered = authorizedStudents
     .filter((s) => (classFilter === 'all' ? true : s.classId === classFilter))
     .filter((s) =>
       `${s.fullName} ${s.nis} ${s.nisn}`.toLowerCase().includes(search.trim().toLowerCase())
@@ -135,6 +149,10 @@ export const StudentsView: React.FC<CommonProps> = ({
     e.preventDefault();
     if (!form.nis.trim() || !form.fullName.trim() || !form.classId) {
       onToast('error', 'NIS, Nama Lengkap, dan Kelas wajib diisi.');
+      return;
+    }
+    if (!canUserAccessClass(user, form.classId, db.classes, db.subjects, db.teacher_assignments)) {
+      onToast('error', ACCESS_DENIED_MESSAGE);
       return;
     }
     const nextList = editing
@@ -266,7 +284,7 @@ export const StudentsView: React.FC<CommonProps> = ({
           aria-label="Filter kelas siswa"
           className="px-3 py-2 text-sm border border-slate-300 rounded bg-white outline-none focus:border-[#0D6EFD] cursor-pointer"
         >
-          <option value="all">Semua Kelas ({db.students.length})</option>
+          <option value="all">Semua Kelas ({authorizedStudents.length})</option>
           {visibleClasses.map((c) => (
             <option key={c.id} value={c.id}>
               {c.name}
@@ -387,11 +405,11 @@ export const StudentsView: React.FC<CommonProps> = ({
                 </div>
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">Kelas *</label>
-                  <select required disabled={db.classes.length === 0} value={form.classId} onChange={(e) => setForm({ ...form, classId: e.target.value })} className="w-full px-3 py-2 text-sm border border-slate-300 rounded bg-white disabled:bg-slate-100 outline-none focus:border-[#0D6EFD]">
-                    {db.classes.length === 0 ? (
+                  <select required disabled={visibleClasses.length === 0} value={form.classId} onChange={(e) => setForm({ ...form, classId: e.target.value })} className="w-full px-3 py-2 text-sm border border-slate-300 rounded bg-white disabled:bg-slate-100 outline-none focus:border-[#0D6EFD]">
+                    {visibleClasses.length === 0 ? (
                       <option value="">-- Belum ada kelas --</option>
                     ) : (
-                      db.classes.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)
+                      visibleClasses.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)
                     )}
                   </select>
                 </div>
@@ -486,19 +504,24 @@ export const StudentsView: React.FC<CommonProps> = ({
 // ============================================================================
 export const AttendanceView: React.FC<CommonProps> = ({
   db,
+  user,
   academicYearId,
   semesterId,
   onSaveCollection,
   onAutoSaveCollection,
   onToast,
 }) => {
-  const [classId, setClassId] = useState(db.classes[0]?.id || '');
+  const authorizedClasses = useMemo(
+    () => getAuthorizedClasses(user, db.classes, db.subjects, db.teacher_assignments),
+    [user, db.classes, db.subjects, db.teacher_assignments]
+  );
+  const [classId, setClassId] = useState(authorizedClasses[0]?.id || '');
 
   useEffect(() => {
-    if (!db.classes.some((c) => c.id === classId)) {
-      setClassId(db.classes[0]?.id || '');
+    if (!authorizedClasses.some((c) => c.id === classId)) {
+      setClassId(authorizedClasses[0]?.id || '');
     }
-  }, [db.classes, classId]);
+  }, [authorizedClasses, classId]);
 
   const classStudents = useMemo(
     () => db.students.filter((s) => s.classId === classId && s.isActive).sort((a, b) => a.fullName.localeCompare(b.fullName, 'id')),
@@ -566,7 +589,7 @@ export const AttendanceView: React.FC<CommonProps> = ({
             Rekap ketidakhadiran Sakit, Izin, dan Alpa otomatis masuk ke Halaman 4 Rapor.
           </p>
         </div>
-        {db.classes.length > 0 && (
+        {authorizedClasses.length > 0 && (
           <select
             value={classId}
             onChange={(e) => {
@@ -576,7 +599,7 @@ export const AttendanceView: React.FC<CommonProps> = ({
             aria-label="Pilih kelas absensi"
             className="px-3 py-2 text-sm border border-slate-300 rounded bg-white outline-none focus:border-[#0D6EFD] cursor-pointer"
           >
-            {db.classes.map((c) => (
+            {authorizedClasses.map((c) => (
               <option key={c.id} value={c.id}>{c.name}</option>
             ))}
           </select>
@@ -666,19 +689,24 @@ export const AttendanceView: React.FC<CommonProps> = ({
 // ============================================================================
 export const TeacherNotesView: React.FC<CommonProps> = ({
   db,
+  user,
   academicYearId,
   semesterId,
   onSaveCollection,
   onAutoSaveCollection,
   onToast,
 }) => {
-  const [classId, setClassId] = useState(db.classes[0]?.id || '');
+  const authorizedClasses = useMemo(
+    () => getAuthorizedClasses(user, db.classes, db.subjects, db.teacher_assignments),
+    [user, db.classes, db.subjects, db.teacher_assignments]
+  );
+  const [classId, setClassId] = useState(authorizedClasses[0]?.id || '');
 
   useEffect(() => {
-    if (!db.classes.some((c) => c.id === classId)) {
-      setClassId(db.classes[0]?.id || '');
+    if (!authorizedClasses.some((c) => c.id === classId)) {
+      setClassId(authorizedClasses[0]?.id || '');
     }
-  }, [db.classes, classId]);
+  }, [authorizedClasses, classId]);
 
   const classStudents = useMemo(
     () => db.students.filter((s) => s.classId === classId && s.isActive).sort((a, b) => a.fullName.localeCompare(b.fullName, 'id')),
@@ -728,9 +756,9 @@ export const TeacherNotesView: React.FC<CommonProps> = ({
             Catatan perkembangan masing-masing siswa akan dicetak pada Halaman 4 Rapor.
           </p>
         </div>
-        {db.classes.length > 0 && (
+        {authorizedClasses.length > 0 && (
           <select value={classId} onChange={(e) => { setClassId(e.target.value); setDraft({}); }} className="px-3 py-2 text-sm border border-slate-300 rounded bg-white outline-none focus:border-[#0D6EFD] cursor-pointer">
-            {db.classes.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+            {authorizedClasses.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
           </select>
         )}
       </div>
@@ -950,15 +978,20 @@ export const AchievementsView: React.FC<CommonProps> = ({
 // ============================================================================
 export const GradeStatusView: React.FC<Omit<CommonProps, 'onSaveCollection' | 'onAutoSaveCollection' | 'onToast'>> = ({
   db,
+  user,
   semesterId,
 }) => {
-  const [classId, setClassId] = useState(db.classes[0]?.id || '');
+  const authorizedClasses = useMemo(
+    () => getAuthorizedClasses(user, db.classes, db.subjects, db.teacher_assignments),
+    [user, db.classes, db.subjects, db.teacher_assignments]
+  );
+  const [classId, setClassId] = useState(authorizedClasses[0]?.id || '');
 
   useEffect(() => {
-    if (!db.classes.some((c) => c.id === classId)) {
-      setClassId(db.classes[0]?.id || '');
+    if (!authorizedClasses.some((c) => c.id === classId)) {
+      setClassId(authorizedClasses[0]?.id || '');
     }
-  }, [db.classes, classId]);
+  }, [authorizedClasses, classId]);
 
   const classStudents = db.students
     .filter((s) => s.classId === classId && s.isActive)
@@ -976,9 +1009,9 @@ export const GradeStatusView: React.FC<Omit<CommonProps, 'onSaveCollection' | 'o
             Pantau kelengkapan nilai per siswa dan status pengiriman guru setiap mata pelajaran.
           </p>
         </div>
-        {db.classes.length > 0 && (
+        {authorizedClasses.length > 0 && (
           <select value={classId} onChange={(e) => setClassId(e.target.value)} className="px-3 py-2 text-sm border border-slate-300 rounded bg-white outline-none focus:border-[#0D6EFD] cursor-pointer">
-            {db.classes.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+            {authorizedClasses.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
           </select>
         )}
       </div>

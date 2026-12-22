@@ -3,17 +3,21 @@ import {
   AlertCircle,
   ArrowLeft,
   CheckCircle2,
+  Download,
   Edit3,
+  FileSpreadsheet,
   History,
   Lock,
   Plus,
   RotateCcw,
   Save,
   Send,
+  ShieldAlert,
   SlidersHorizontal,
   Sparkles,
   Trash2,
   Unlock,
+  Upload,
   X,
 } from 'lucide-react';
 import type {
@@ -30,6 +34,7 @@ import {
   buildCompetencyDescription,
   buildSasScoreId,
   buildSubmissionId,
+  buildSummativeNote,
   buildSummativeScoreId,
   computeSubjectGradeSummaries,
   evaluateSubmissionReadiness,
@@ -38,6 +43,15 @@ import {
   validateScoreValue,
   validateWeights,
 } from '../utils/grading';
+import {
+  ACCESS_DENIED_MESSAGE,
+  canUserAccessSubject,
+} from '../utils/access';
+import {
+  exportSubjectGradeTemplateExcel,
+  parseGradeImportFile,
+  type GradeImportParseResult,
+} from '../utils/gradeExcel';
 import { generateId } from '../utils/crypto';
 
 interface SubjectDetailViewProps {
@@ -101,10 +115,16 @@ export const SubjectDetailView: React.FC<SubjectDetailViewProps> = ({
   // Confirm delete H modal
   const [confirmDeleteH, setConfirmDeleteH] = useState<SummativeAssessment | null>(null);
 
+  // Excel import state
+  const excelInputRef = useRef<HTMLInputElement>(null);
+  const [importPreview, setImportPreview] = useState<GradeImportParseResult | null>(null);
+  const [importConfirmOverwrite, setImportConfirmOverwrite] = useState(false);
+  const [importing, setImporting] = useState(false);
+
   // Draft scores state (isolated per H / SAS so typing never writes prematurely)
   const [hDraft, setHDraft] = useState<Record<string, { score: string; note: string }>>({});
   const [sasDraft, setSasDraft] = useState<
-    Record<string, { score: string; note: string; description: string }>
+    Record<string, { ptsScore: string; score: string; note: string; description: string }>
   >({});
 
   // Weight state
@@ -173,6 +193,18 @@ export const SubjectDetailView: React.FC<SubjectDetailViewProps> = ({
     if (lastHydratedHKeyRef.current === key) return;
     lastHydratedHKeyRef.current = key;
     const draft: Record<string, { score: string; note: string }> = {};
+    const autoBackfillRecords: SummativeScore[] = [];
+    const now = new Date().toISOString();
+    const locked =
+      !isOperator &&
+      db.grade_submissions.some(
+        (g) =>
+          g.subjectId === subjectId &&
+          g.classId === classId &&
+          g.semesterId === semesterId &&
+          (g.status === 'sudah_dikirim' || g.status === 'diverifikasi')
+      );
+
     for (const stu of classStudents) {
       const m = db.summative_scores.find(
         (sc) =>
@@ -180,20 +212,47 @@ export const SubjectDetailView: React.FC<SubjectDetailViewProps> = ({
           sc.subjectId === subjectId &&
           sc.studentId === stu.id
       );
+      const rawNote = (m?.note || '').trim();
+      const autoNote =
+        m && m.score !== null && !rawNote
+          ? buildSummativeNote(activeAssessment, m.score)
+          : '';
+      const finalNote = rawNote || autoNote;
       draft[stu.id] = {
         score: m && m.score !== null ? String(m.score) : '',
-        note: m?.note || '',
+        note: finalNote,
       };
+      if (autoNote && !locked) {
+        autoBackfillRecords.push({
+          id: buildSummativeScoreId(activeAssessment.id, stu.id),
+          assessmentId: activeAssessment.id,
+          subjectId,
+          classId,
+          studentId: stu.id,
+          score: m?.score ?? null,
+          note: autoNote,
+          updatedAt: now,
+        });
+      }
     }
     setHDraft(draft);
-  }, [activeAssessment, classStudents, db.summative_scores, subjectId]);
+
+    if (autoBackfillRecords.length > 0 && onAutoSaveCollection && !locked) {
+      const backfillMap = new Map(autoBackfillRecords.map((r) => [r.id, r]));
+      const nextScores = db.summative_scores.map((sc) => backfillMap.get(sc.id) || sc);
+      for (const r of autoBackfillRecords) {
+        if (!nextScores.some((sc) => sc.id === r.id)) nextScores.push(r);
+      }
+      onAutoSaveCollection('summative_scores', nextScores);
+    }
+  }, [activeAssessment, classStudents, db.summative_scores, db.grade_submissions, subjectId, classId, semesterId, isOperator, onAutoSaveCollection]);
 
   // Hydrate SAS draft only when switching subject / class / semester
   useEffect(() => {
     const key = `${subjectId}__${classId}__${semesterId}__${classStudents.length}`;
     if (lastHydratedSasKeyRef.current === key) return;
     lastHydratedSasKeyRef.current = key;
-    const draft: Record<string, { score: string; note: string; description: string }> = {};
+    const draft: Record<string, { ptsScore: string; score: string; note: string; description: string }> = {};
     for (const stu of classStudents) {
       const m = db.sas_scores.find(
         (sc) =>
@@ -203,6 +262,7 @@ export const SubjectDetailView: React.FC<SubjectDetailViewProps> = ({
           sc.studentId === stu.id
       );
       draft[stu.id] = {
+        ptsScore: m && m.ptsScore !== null && m.ptsScore !== undefined ? String(m.ptsScore) : '',
         score: m && m.score !== null ? String(m.score) : '',
         note: m?.note || '',
         description: m?.description || '',
@@ -252,15 +312,16 @@ export const SubjectDetailView: React.FC<SubjectDetailViewProps> = ({
   };
 
   const scheduleSasAutoSave = (
-    nextDraft: Record<string, { score: string; note: string; description: string }>
+    nextDraft: Record<string, { ptsScore: string; score: string; note: string; description: string }>
   ) => {
     if (!onAutoSaveCollection || isLockedForTeacher) return;
     const now = new Date().toISOString();
     const updatedRecords: SasScore[] = [];
     for (const stu of classStudents) {
-      const row = nextDraft[stu.id] || { score: '', note: '', description: '' };
-      const check = validateScoreValue(row.score);
-      if (!check.valid) return;
+      const row = nextDraft[stu.id] || { ptsScore: '', score: '', note: '', description: '' };
+      const checkSas = validateScoreValue(row.score);
+      const checkPts = validateScoreValue(row.ptsScore);
+      if (!checkSas.valid || !checkPts.valid) return;
       updatedRecords.push({
         id: buildSasScoreId(subjectId, classId, semesterId, stu.id),
         subjectId,
@@ -268,7 +329,8 @@ export const SubjectDetailView: React.FC<SubjectDetailViewProps> = ({
         academicYearId,
         semesterId,
         studentId: stu.id,
-        score: check.value,
+        score: checkSas.value,
+        ptsScore: checkPts.value,
         note: row.note.trim(),
         description: row.description.trim(),
         updatedAt: now,
@@ -320,6 +382,25 @@ export const SubjectDetailView: React.FC<SubjectDetailViewProps> = ({
   );
 
   const [submitNote, setSubmitNote] = useState('');
+
+  if (!isOperator && (!subject || !canUserAccessSubject(user, subject, db.classes, db.subjects, db.teacher_assignments))) {
+    return (
+      <div className="bg-white border border-red-200 rounded-md p-8 text-center space-y-3">
+        <ShieldAlert className="w-10 h-10 text-red-600 mx-auto" />
+        <h1 className="text-base font-bold text-red-700">{ACCESS_DENIED_MESSAGE}</h1>
+        <p className="text-sm text-slate-600">
+          Mata pelajaran atau kelas yang Anda coba buka tidak termasuk dalam penugasan akun Anda.
+        </p>
+        <button
+          type="button"
+          onClick={() => onNavigate({ page: 'subjects' })}
+          className="px-4 py-2 text-sm bg-[#0D6EFD] text-white rounded cursor-pointer"
+        >
+          Kembali ke Daftar Mapel
+        </button>
+      </div>
+    );
+  }
 
   if (!subject) {
     return (
@@ -404,18 +485,17 @@ export const SubjectDetailView: React.FC<SubjectDetailViewProps> = ({
     }
     const now = new Date().toISOString();
     if (editingH) {
+      const updatedAssessment: SummativeAssessment = {
+        ...editingH,
+        hNumber: num,
+        code: `H${num}`,
+        title: hForm.title.trim(),
+        topic: hForm.topic.trim(),
+        date: hForm.date,
+        description: hForm.description.trim(),
+      };
       const updated = db.summative_assessments.map((a) =>
-        a.id === editingH.id
-          ? {
-              ...a,
-              hNumber: num,
-              code: `H${num}`,
-              title: hForm.title.trim(),
-              topic: hForm.topic.trim(),
-              date: hForm.date,
-              description: hForm.description.trim(),
-            }
-          : a
+        a.id === editingH.id ? updatedAssessment : a
       );
       await onSaveCollection(
         'summative_assessments',
@@ -423,6 +503,46 @@ export const SubjectDetailView: React.FC<SubjectDetailViewProps> = ({
         'Edit Penilaian H',
         `${subject.name} H${num}: ${hForm.topic.trim()}`
       );
+
+      // Refresh auto-generated notes for this H without overwriting custom manual notes
+      let changedAnyNote = false;
+      const nextScores = db.summative_scores.map((sc) => {
+        if (sc.assessmentId !== editingH.id || sc.score === null) return sc;
+        const oldAuto = buildSummativeNote(editingH, sc.score);
+        const currentNote = (sc.note || '').trim();
+        if (!currentNote || currentNote === oldAuto) {
+          const newAuto = buildSummativeNote(updatedAssessment, sc.score);
+          if (newAuto !== currentNote) {
+            changedAnyNote = true;
+            return { ...sc, note: newAuto, updatedAt: now };
+          }
+        }
+        return sc;
+      });
+      if (changedAnyNote) {
+        await onSaveCollection('summative_scores', nextScores);
+      }
+      if (selectedHId === editingH.id) {
+        setHDraft((prev) => {
+          const next = { ...prev };
+          for (const stu of classStudents) {
+            const row = next[stu.id];
+            if (!row) continue;
+            const parsed = validateScoreValue(row.score);
+            if (!parsed.valid || parsed.value === null) continue;
+            const oldAuto = buildSummativeNote(editingH, parsed.value);
+            const currentNote = row.note.trim();
+            if (!currentNote || currentNote === oldAuto) {
+              next[stu.id] = {
+                ...row,
+                note: buildSummativeNote(updatedAssessment, parsed.value),
+              };
+            }
+          }
+          return next;
+        });
+      }
+
       setHModalOpen(false);
       onToast('success', `Penilaian H${num} berhasil diperbarui.`);
     } else {
@@ -481,6 +601,10 @@ export const SubjectDetailView: React.FC<SubjectDetailViewProps> = ({
         onToast('error', `Nilai ${stu.fullName} tidak valid: ${check.message}`);
         return;
       }
+      const trimmedNote = row.note.trim();
+      const noteValue =
+        trimmedNote ||
+        (check.value !== null ? buildSummativeNote(activeAssessment, check.value) : '');
       updatedRecords.push({
         id: buildSummativeScoreId(activeAssessment.id, stu.id),
         assessmentId: activeAssessment.id,
@@ -488,7 +612,7 @@ export const SubjectDetailView: React.FC<SubjectDetailViewProps> = ({
         classId,
         studentId: stu.id,
         score: check.value,
-        note: row.note.trim(),
+        note: noteValue,
         updatedAt: now,
       });
     }
@@ -506,12 +630,49 @@ export const SubjectDetailView: React.FC<SubjectDetailViewProps> = ({
     onToast('success', `Nilai ${activeAssessment.code} (${activeAssessment.topic}) berhasil disimpan.`);
   };
 
-  // Save SAS Scores
+  const handleAutoFillHNotes = () => {
+    if (!activeAssessment) return;
+    const hasMaterial = Boolean(
+      (activeAssessment.topic || '').trim() ||
+        (activeAssessment.title || '').trim() ||
+        (activeAssessment.description || '').trim()
+    );
+    if (!hasMaterial) {
+      onToast('error', `Isi materi atau deskripsi ${activeAssessment.code} terlebih dahulu.`);
+      return;
+    }
+    const nextDraft: Record<string, { score: string; note: string }> = { ...hDraft };
+    let filledCount = 0;
+    for (const stu of classStudents) {
+      const row = nextDraft[stu.id] || { score: '', note: '' };
+      const parsed = validateScoreValue(row.score);
+      if (!parsed.valid || parsed.value === null) continue;
+      nextDraft[stu.id] = {
+        ...row,
+        note: buildSummativeNote(activeAssessment, parsed.value),
+      };
+      filledCount += 1;
+    }
+    if (filledCount === 0) {
+      onToast('info', 'Belum ada nilai siswa pada penilaian ini untuk dibuatkan keterangan otomatis.');
+      return;
+    }
+    setHDraft(nextDraft);
+    scheduleHAutoSave(nextDraft);
+    onToast('info', `Keterangan otomatis ${activeAssessment.code} diperbarui untuk ${filledCount} siswa.`);
+  };
+
+  // Save SAS & PTS Scores
   const handleSaveSasScores = async () => {
     const now = new Date().toISOString();
     const updatedRecords: SasScore[] = [];
     for (const stu of classStudents) {
-      const row = sasDraft[stu.id] || { score: '', note: '', description: '' };
+      const row = sasDraft[stu.id] || { ptsScore: '', score: '', note: '', description: '' };
+      const checkPts = validateScoreValue(row.ptsScore);
+      if (!checkPts.valid) {
+        onToast('error', `Nilai PTS ${stu.fullName} tidak valid: ${checkPts.message}`);
+        return;
+      }
       const check = validateScoreValue(row.score);
       if (!check.valid) {
         onToast('error', `Nilai SAS ${stu.fullName} tidak valid: ${check.message}`);
@@ -525,6 +686,7 @@ export const SubjectDetailView: React.FC<SubjectDetailViewProps> = ({
         semesterId,
         studentId: stu.id,
         score: check.value,
+        ptsScore: checkPts.value,
         note: row.note.trim(),
         description: row.description.trim(),
         updatedAt: now,
@@ -537,24 +699,232 @@ export const SubjectDetailView: React.FC<SubjectDetailViewProps> = ({
     await onSaveCollection(
       'sas_scores',
       [...preserved, ...updatedRecords],
-      'Simpan Nilai SAS',
+      'Simpan Nilai PTS & SAS',
       `${subject.name} (${classRoom?.name || ''}) - ${classStudents.length} siswa`
     );
-    onToast('success', 'Nilai SAS berhasil disimpan.');
+    onToast('success', 'Nilai PTS dan SAS berhasil disimpan.');
   };
 
   const handleAutoFillDescriptions = () => {
+    const hasMaterials = assessments.some((a) => (a.topic || a.title || a.description || '').trim().length > 0);
+    if (!hasMaterials) {
+      onToast('error', 'Belum ada materi atau deskripsi penilaian H. Tambahkan materi H1 terlebih dahulu.');
+      return;
+    }
     const nextDraft = { ...sasDraft };
     for (const sum of summaries) {
-      const generated = buildCompetencyDescription(assessments, sum.hScores, sum.finalScore);
+      const generated = buildCompetencyDescription(assessments, sum.hScores, sum.finalScore, subject.name);
       nextDraft[sum.studentId] = {
+        ptsScore: nextDraft[sum.studentId]?.ptsScore ?? '',
         score: nextDraft[sum.studentId]?.score ?? '',
         note: nextDraft[sum.studentId]?.note ?? '',
         description: generated,
       };
     }
     setSasDraft(nextDraft);
-    onToast('info', 'Deskripsi capaian diisi otomatis dari materi H. Klik Simpan Nilai SAS untuk menyimpan.');
+    scheduleSasAutoSave(nextDraft);
+    onToast('info', 'Capaian pembelajaran diisi otomatis dari materi guru. Silakan tinjau atau edit sebelum mencetak rapor.');
+  };
+
+  const handleExportTemplate = (includeExistingScores: boolean) => {
+    if (!classRoom) return;
+    const semLabel = db.semesters.find((s) => s.id === semesterId)?.label || 'Ganjil';
+    exportSubjectGradeTemplateExcel({
+      students: db.students,
+      assessments: db.summative_assessments,
+      summativeScores: db.summative_scores,
+      sasScores: db.sas_scores,
+      subject,
+      classRoom,
+      semesterId,
+      semesterLabel: semLabel,
+      weight: currentWeight,
+      includeExistingScores,
+    });
+    onToast(
+      'success',
+      includeExistingScores
+        ? `Nilai ${subject.name} (${classRoom.name}) berhasil diekspor ke Excel.`
+        : `Template Excel ${subject.name} (${classRoom.name}) berhasil diunduh.`
+    );
+  };
+
+  const handleExcelFileSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file || !classRoom) return;
+    try {
+      const parsed = await parseGradeImportFile({
+        file,
+        classStudents,
+        assessments: db.summative_assessments,
+        existingSummativeScores: db.summative_scores,
+        existingSasScores: db.sas_scores,
+        subject,
+        classRoom,
+        semesterId,
+        weight: currentWeight,
+      });
+      setImportConfirmOverwrite(false);
+      setImportPreview(parsed);
+    } catch (err) {
+      onToast('error', err instanceof Error ? err.message : 'Gagal membaca file Excel.');
+    } finally {
+      if (excelInputRef.current) excelInputRef.current.value = '';
+    }
+  };
+
+  const handleConfirmImportExcel = async () => {
+    if (!importPreview || !classRoom) return;
+    if (importPreview.metadataMismatch) {
+      onToast('error', importPreview.metadataMismatch);
+      return;
+    }
+    const validRows = importPreview.rows.filter((r) => r.isValid);
+    if (validRows.length === 0) {
+      onToast('error', 'Tidak ada baris valid untuk disimpan.');
+      return;
+    }
+    if (importPreview.conflictCount > 0 && !importConfirmOverwrite) {
+      onToast('error', 'Centang kotak konfirmasi sebelum menimpa nilai yang sudah ada.');
+      return;
+    }
+
+    setImporting(true);
+    try {
+      const now = new Date().toISOString();
+      const nextAssessments = [...db.summative_assessments];
+      const hMap = new Map<number, SummativeAssessment>();
+      for (const a of assessments) hMap.set(a.hNumber, a);
+
+      // Ensure H assessments exist for any H column that actually contains a non-null imported value
+      const hNumbersWithValues = new Set<number>();
+      for (const r of validRows) {
+        for (const [hNumStr, val] of Object.entries(r.hScores)) {
+          if (val !== null) hNumbersWithValues.add(Number(hNumStr));
+        }
+      }
+      let createdAssessments = false;
+      for (const hNum of Array.from(hNumbersWithValues).sort((a, b) => a - b)) {
+        if (!hMap.has(hNum)) {
+          const newAssess: SummativeAssessment = {
+            id: generateId(`sum_${subject.code || 'h'}${hNum}`),
+            subjectId,
+            classId,
+            academicYearId,
+            semesterId,
+            hNumber: hNum,
+            code: `H${hNum}`,
+            title: `Penilaian Sumatif H${hNum}`,
+            topic: `Penilaian H${hNum}`,
+            description: '',
+            date: now.slice(0, 10),
+            createdAt: now,
+          };
+          hMap.set(hNum, newAssess);
+          nextAssessments.push(newAssess);
+          createdAssessments = true;
+        }
+      }
+
+      if (createdAssessments) {
+        await onSaveCollection('summative_assessments', nextAssessments);
+      }
+
+      // Merge imported summative scores without touching other assessments/classes
+      const scoreMap = new Map(db.summative_scores.map((sc) => [sc.id, sc]));
+      for (const r of validRows) {
+        for (const [hNumStr, val] of Object.entries(r.hScores)) {
+          if (val === null) continue;
+          const assess = hMap.get(Number(hNumStr));
+          if (!assess) continue;
+          const id = buildSummativeScoreId(assess.id, r.studentId);
+          const prev = scoreMap.get(id);
+          const prevNote = (prev?.note || '').trim();
+          const prevAutoNote = prev ? buildSummativeNote(assess, prev.score) : '';
+          const shouldAutoNote = !prevNote || prevNote === prevAutoNote;
+          scoreMap.set(id, {
+            id,
+            assessmentId: assess.id,
+            subjectId,
+            classId,
+            studentId: r.studentId,
+            score: val,
+            note: shouldAutoNote ? buildSummativeNote(assess, val) : prevNote,
+            updatedAt: now,
+          });
+        }
+      }
+      await onSaveCollection(
+        'summative_scores',
+        Array.from(scoreMap.values()),
+        'Impor Nilai Excel',
+        `${subject.name} (${classRoom.name}): ${validRows.length} berhasil, ${importPreview.errorCount} gagal`
+      );
+
+      // Merge imported PTS & PAS/SAS scores without losing existing descriptions/notes
+      const sasMap = new Map(db.sas_scores.map((sc) => [sc.id, sc]));
+      for (const r of validRows) {
+        if (r.ptsScore === null && r.sasScore === null) continue;
+        const id = buildSasScoreId(subjectId, classId, semesterId, r.studentId);
+        const prev = sasMap.get(id);
+        sasMap.set(id, {
+          id,
+          subjectId,
+          classId,
+          academicYearId,
+          semesterId,
+          studentId: r.studentId,
+          score: r.sasScore !== null ? r.sasScore : (prev?.score ?? null),
+          ptsScore: r.ptsScore !== null ? r.ptsScore : (prev?.ptsScore ?? null),
+          note: prev?.note || '',
+          description: prev?.description || '',
+          updatedAt: now,
+        });
+      }
+      await onSaveCollection('sas_scores', Array.from(sasMap.values()));
+
+      // Immediately hydrate active H and SAS drafts so freshly imported scores show live right away
+      if (activeAssessment) {
+        const refreshedHDraft: Record<string, { score: string; note: string }> = {};
+        for (const stu of classStudents) {
+          const m = scoreMap.get(buildSummativeScoreId(activeAssessment.id, stu.id));
+          refreshedHDraft[stu.id] = {
+            score: m && m.score !== null ? String(m.score) : '',
+            note: m?.note || '',
+          };
+        }
+        setHDraft(refreshedHDraft);
+        lastHydratedHKeyRef.current = `${subjectId}__${activeAssessment.id}__${classStudents.length}`;
+      }
+      const refreshedSasDraft: Record<
+        string,
+        { ptsScore: string; score: string; note: string; description: string }
+      > = {};
+      for (const stu of classStudents) {
+        const m = sasMap.get(buildSasScoreId(subjectId, classId, semesterId, stu.id));
+        refreshedSasDraft[stu.id] = {
+          ptsScore: m && m.ptsScore !== null && m.ptsScore !== undefined ? String(m.ptsScore) : '',
+          score: m && m.score !== null ? String(m.score) : '',
+          note: m?.note || '',
+          description: m?.description || '',
+        };
+      }
+      setSasDraft(refreshedSasDraft);
+      lastHydratedSasKeyRef.current = `${subjectId}__${classId}__${semesterId}__${classStudents.length}`;
+
+      const okCount = validRows.length;
+      const failCount = importPreview.errorCount;
+      setImportPreview(null);
+      setImportConfirmOverwrite(false);
+      onToast(
+        'success',
+        `Impor nilai selesai: ${okCount} baris berhasil disimpan${failCount > 0 ? `, ${failCount} baris gagal dilewati` : ''}.`
+      );
+    } catch (err) {
+      onToast('error', err instanceof Error ? err.message : 'Gagal menyimpan hasil impor Excel.');
+    } finally {
+      setImporting(false);
+    }
   };
 
   // Submission Actions
@@ -635,13 +1005,49 @@ export const SubjectDetailView: React.FC<SubjectDetailViewProps> = ({
             </div>
           </div>
 
-          {isLockedForTeacher && (
-            <div className="inline-flex items-center gap-2 px-3.5 py-2 bg-amber-50 border border-amber-200 text-amber-800 rounded text-xs font-medium shrink-0">
-              <Lock className="w-4 h-4 shrink-0" />
-              Nilai sudah dikirim (hubungi Operator untuk membuka kembali)
-            </div>
-          )}
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <input
+              ref={excelInputRef}
+              type="file"
+              accept=".xlsx,.xls"
+              onChange={handleExcelFileSelected}
+              className="hidden"
+            />
+            <button
+              type="button"
+              onClick={() => handleExportTemplate(false)}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded hover:bg-slate-50 cursor-pointer whitespace-nowrap"
+            >
+              <Download className="w-3.5 h-3.5" />
+              Ekspor Template Excel
+            </button>
+            <button
+              type="button"
+              onClick={() => handleExportTemplate(true)}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-emerald-800 bg-emerald-50 border border-emerald-200 rounded hover:bg-emerald-100 cursor-pointer whitespace-nowrap"
+            >
+              <FileSpreadsheet className="w-3.5 h-3.5" />
+              Ekspor Nilai Excel
+            </button>
+            {!isLockedForTeacher && (
+              <button
+                type="button"
+                onClick={() => excelInputRef.current?.click()}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-[#0E7C3A] hover:bg-[#0B6630] rounded cursor-pointer whitespace-nowrap"
+              >
+                <Upload className="w-3.5 h-3.5" />
+                IMPORT NILAI EXCEL
+              </button>
+            )}
+          </div>
         </div>
+
+        {isLockedForTeacher && (
+          <div className="mt-3 inline-flex items-center gap-2 px-3.5 py-2 bg-amber-50 border border-amber-200 text-amber-800 rounded text-xs font-medium">
+            <Lock className="w-4 h-4 shrink-0" />
+            Nilai sudah dikirim (hubungi Operator untuk membuka kembali)
+          </div>
+        )}
 
         {/* Main 2-Menu Tabs: A. BOBOT | B. PENILAIAN */}
         <div className="flex items-center gap-2 border-b border-slate-200 mt-5">
@@ -915,7 +1321,17 @@ export const SubjectDetailView: React.FC<SubjectDetailViewProps> = ({
                           )}
                         </div>
                         {!isLockedForTeacher && (
-                          <div className="flex items-center gap-2 shrink-0">
+                          <div className="flex flex-wrap items-center gap-2 shrink-0">
+                            {classStudents.length > 0 && (
+                              <button
+                                type="button"
+                                onClick={handleAutoFillHNotes}
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-[#0D6EFD] bg-blue-50 border border-blue-200 rounded hover:bg-blue-100 cursor-pointer whitespace-nowrap"
+                              >
+                                <Sparkles className="w-3.5 h-3.5" />
+                                Isi Otomatis Keterangan
+                              </button>
+                            )}
                             <button
                               type="button"
                               onClick={() => openEditHModal(activeAssessment)}
@@ -945,7 +1361,7 @@ export const SubjectDetailView: React.FC<SubjectDetailViewProps> = ({
                               <th className="py-2.5 px-3 w-10 text-center">No</th>
                               <th className="py-2.5 px-3 min-w-[220px]">Nama Siswa</th>
                               <th className="py-2.5 px-3 w-32 text-center">Nilai</th>
-                              <th className="py-2.5 px-3 min-w-[200px]">Keterangan</th>
+                              <th className="py-2.5 px-3 min-w-[340px]">Keterangan</th>
                             </tr>
                           </thead>
                           <tbody className="divide-y divide-slate-200">
@@ -959,11 +1375,11 @@ export const SubjectDetailView: React.FC<SubjectDetailViewProps> = ({
                               classStudents.map((stu, idx) => {
                                 const row = hDraft[stu.id] || { score: '', note: '' };
                                 return (
-                                  <tr key={stu.id} className="hover:bg-slate-50">
-                                    <td className="py-2 px-3 text-center tabular-nums text-slate-500">
+                                  <tr key={stu.id} className="hover:bg-slate-50 align-top">
+                                    <td className="py-2.5 px-3 text-center tabular-nums text-slate-500">
                                       {idx + 1}
                                     </td>
-                                    <td className="py-2 px-3">
+                                    <td className="py-2.5 px-3">
                                       <div className="font-medium text-slate-900">{stu.fullName}</div>
                                       <div className="text-[11px] text-slate-400 tabular-nums">
                                         NIS {stu.nis}
@@ -979,9 +1395,22 @@ export const SubjectDetailView: React.FC<SubjectDetailViewProps> = ({
                                         disabled={isLockedForTeacher}
                                         value={row.score}
                                         onChange={(e) => {
+                                          const rawScore = e.target.value;
+                                          const prevParsed = validateScoreValue(row.score);
+                                          const prevAuto = prevParsed.valid
+                                            ? buildSummativeNote(activeAssessment, prevParsed.value)
+                                            : '';
+                                          const nextParsed = validateScoreValue(rawScore);
+                                          const currentNote = row.note.trim();
+                                          const shouldAutoUpdate = !currentNote || currentNote === prevAuto;
+                                          const nextNote = shouldAutoUpdate
+                                            ? (nextParsed.valid
+                                                ? buildSummativeNote(activeAssessment, nextParsed.value)
+                                                : row.note)
+                                            : row.note;
                                           const next = {
                                             ...hDraft,
-                                            [stu.id]: { ...row, score: e.target.value },
+                                            [stu.id]: { score: rawScore, note: nextNote },
                                           };
                                           setHDraft(next);
                                           scheduleHAutoSave(next);
@@ -991,11 +1420,12 @@ export const SubjectDetailView: React.FC<SubjectDetailViewProps> = ({
                                       />
                                     </td>
                                     <td className="py-2 px-3">
-                                      <input
-                                        type="text"
+                                      <textarea
+                                        rows={3}
                                         aria-label={`Keterangan ${activeAssessment.code} ${stu.fullName}`}
                                         disabled={isLockedForTeacher}
                                         value={row.note}
+                                        title={row.note || undefined}
                                         onChange={(e) => {
                                           const next = {
                                             ...hDraft,
@@ -1004,8 +1434,8 @@ export const SubjectDetailView: React.FC<SubjectDetailViewProps> = ({
                                           setHDraft(next);
                                           scheduleHAutoSave(next);
                                         }}
-                                        placeholder="Opsional..."
-                                        className="w-full px-2.5 py-1.5 text-sm border border-slate-300 rounded outline-none focus:border-[#0D6EFD] disabled:bg-slate-100"
+                                        placeholder="Otomatis sesuai materi saat nilai diisi..."
+                                        className="w-full px-2.5 py-1.5 text-xs leading-relaxed border border-slate-300 rounded outline-none focus:border-[#0D6EFD] disabled:bg-slate-100"
                                       />
                                     </td>
                                   </tr>
@@ -1064,14 +1494,15 @@ export const SubjectDetailView: React.FC<SubjectDetailViewProps> = ({
                       <tr>
                         <th className="py-2.5 px-3 w-10 text-center">No</th>
                         <th className="py-2.5 px-3 min-w-[180px]">Nama Siswa</th>
-                        <th className="py-2.5 px-3 w-28 text-center">Nilai SAS</th>
-                        <th className="py-2.5 px-3 w-40">Keterangan</th>
-                        <th className="py-2.5 px-3 min-w-[260px]">Deskripsi Capaian Kompetensi</th>
+                        <th className="py-2.5 px-3 min-w-[104px] text-center whitespace-nowrap">Nilai PTS</th>
+                        <th className="py-2.5 px-3 min-w-[120px] text-center whitespace-nowrap">Nilai PAS / SAS</th>
+                        <th className="py-2.5 px-3 min-w-[150px]">Keterangan</th>
+                        <th className="py-2.5 px-3 min-w-[260px]">Capaian Pembelajaran / Kompetensi</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-200">
                       {classStudents.map((stu, idx) => {
-                        const row = sasDraft[stu.id] || { score: '', note: '', description: '' };
+                        const row = sasDraft[stu.id] || { ptsScore: '', score: '', note: '', description: '' };
                         return (
                           <tr key={stu.id} className="hover:bg-slate-50 align-top">
                             <td className="py-2.5 px-3 text-center tabular-nums text-slate-500">
@@ -1080,6 +1511,27 @@ export const SubjectDetailView: React.FC<SubjectDetailViewProps> = ({
                             <td className="py-2.5 px-3">
                               <div className="font-medium text-slate-900">{stu.fullName}</div>
                               <div className="text-[11px] text-slate-400 tabular-nums">NIS {stu.nis}</div>
+                            </td>
+                            <td className="py-2.5 px-3">
+                              <input
+                                type="number"
+                                min={0}
+                                max={100}
+                                step="0.01"
+                                aria-label={`Nilai PTS ${stu.fullName}`}
+                                disabled={isLockedForTeacher}
+                                value={row.ptsScore}
+                                onChange={(e) => {
+                                  const next = {
+                                    ...sasDraft,
+                                    [stu.id]: { ...row, ptsScore: e.target.value },
+                                  };
+                                  setSasDraft(next);
+                                  scheduleSasAutoSave(next);
+                                }}
+                                placeholder="0 - 100"
+                                className="w-full px-2 py-1.5 text-sm text-center tabular-nums border border-slate-300 rounded outline-none focus:border-[#0D6EFD] disabled:bg-slate-100"
+                              />
                             </td>
                             <td className="py-2.5 px-3">
                               <input
@@ -1357,9 +1809,9 @@ export const SubjectDetailView: React.FC<SubjectDetailViewProps> = ({
             role="dialog"
             aria-modal="true"
             aria-labelledby="h-modal-title"
-            className="bg-white border border-slate-200 rounded-md w-full max-w-lg shadow-xl"
+            className="bg-white border border-slate-200 rounded-md w-full max-w-xl max-h-[90vh] flex flex-col overflow-hidden shadow-xl"
           >
-            <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between">
+            <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between shrink-0 bg-white">
               <h2 id="h-modal-title" className="text-base font-semibold text-slate-900">
                 {editingH ? `Edit Penilaian ${editingH.code}` : `Tambah Penilaian H${hForm.hNumber}`}
               </h2>
@@ -1367,90 +1819,122 @@ export const SubjectDetailView: React.FC<SubjectDetailViewProps> = ({
                 type="button"
                 onClick={() => setHModalOpen(false)}
                 aria-label="Tutup dialog"
-                className="text-slate-400 hover:text-slate-700 cursor-pointer"
+                className="text-slate-400 hover:text-slate-700 cursor-pointer p-1 -mr-1"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
-            <form onSubmit={handleSaveH} className="p-5 space-y-3.5">
-              <div className="grid grid-cols-3 gap-3">
-                <div>
-                  <label htmlFor="h-number" className="block text-xs font-semibold text-slate-700 mb-1">
-                    Nomor H
-                  </label>
-                  <input
-                    id="h-number"
-                    type="number"
-                    min={1}
-                    value={hForm.hNumber}
-                    onChange={(e) => {
-                      const n = Number(e.target.value);
-                      setHForm((prev) => ({
-                        ...prev,
-                        hNumber: n,
-                        title: editingH ? prev.title : `Penilaian Sumatif H${n || ''}`,
-                      }));
-                    }}
-                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded tabular-nums outline-none focus:border-[#0D6EFD]"
-                    required
-                  />
+            <form onSubmit={handleSaveH} className="flex flex-col flex-1 min-h-0 overflow-hidden">
+              <div className="p-5 space-y-3.5 overflow-y-auto flex-1 min-h-0">
+                <div className="grid grid-cols-3 gap-3">
+                  <div>
+                    <label htmlFor="h-number" className="block text-xs font-semibold text-slate-700 mb-1">
+                      Nomor H
+                    </label>
+                    <input
+                      id="h-number"
+                      type="number"
+                      min={1}
+                      value={hForm.hNumber}
+                      onChange={(e) => {
+                        const n = Number(e.target.value);
+                        setHForm((prev) => ({
+                          ...prev,
+                          hNumber: n,
+                          title: editingH ? prev.title : `Penilaian Sumatif H${n || ''}`,
+                        }));
+                      }}
+                      className="w-full px-3 py-2 text-sm border border-slate-300 rounded tabular-nums outline-none focus:border-[#0D6EFD]"
+                      required
+                    />
+                  </div>
+                  <div className="col-span-2">
+                    <label htmlFor="h-date" className="block text-xs font-semibold text-slate-700 mb-1">
+                      Tanggal Penilaian
+                    </label>
+                    <input
+                      id="h-date"
+                      type="date"
+                      value={hForm.date}
+                      onChange={(e) => setHForm((prev) => ({ ...prev, date: e.target.value }))}
+                      className="w-full px-3 py-2 text-sm border border-slate-300 rounded outline-none focus:border-[#0D6EFD]"
+                      required
+                    />
+                  </div>
                 </div>
-                <div className="col-span-2">
-                  <label htmlFor="h-date" className="block text-xs font-semibold text-slate-700 mb-1">
-                    Tanggal Penilaian
+                <div>
+                  <label htmlFor="h-title" className="block text-xs font-semibold text-slate-700 mb-1">
+                    Judul Penilaian
                   </label>
                   <input
-                    id="h-date"
-                    type="date"
-                    value={hForm.date}
-                    onChange={(e) => setHForm((prev) => ({ ...prev, date: e.target.value }))}
+                    id="h-title"
+                    type="text"
+                    value={hForm.title}
+                    onChange={(e) => setHForm((prev) => ({ ...prev, title: e.target.value }))}
+                    placeholder="Contoh: Penilaian Sumatif H4"
                     className="w-full px-3 py-2 text-sm border border-slate-300 rounded outline-none focus:border-[#0D6EFD]"
                     required
                   />
                 </div>
+                <div>
+                  <label htmlFor="h-topic" className="block text-xs font-semibold text-slate-700 mb-1">
+                    Materi atau Bab yang Dinilai
+                  </label>
+                  <input
+                    id="h-topic"
+                    type="text"
+                    value={hForm.topic}
+                    onChange={(e) => setHForm((prev) => ({ ...prev, topic: e.target.value }))}
+                    placeholder="Contoh: Bab 4 - Penerapan Materi dalam Kehidupan"
+                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded outline-none focus:border-[#0D6EFD]"
+                    required
+                  />
+                </div>
+                <div>
+                  <label htmlFor="h-desc" className="block text-xs font-semibold text-slate-700 mb-1">
+                    Deskripsi Materi (opsional)
+                  </label>
+                  <textarea
+                    id="h-desc"
+                    rows={3}
+                    value={hForm.description}
+                    onChange={(e) => setHForm((prev) => ({ ...prev, description: e.target.value }))}
+                    placeholder="Ringkasan kompetensi yang diujikan pada penilaian H ini..."
+                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded outline-none focus:border-[#0D6EFD]"
+                  />
+                </div>
+                {(() => {
+                  const tempItem: SummativeAssessment = {
+                    id: editingH?.id || '__preview__',
+                    subjectId,
+                    classId,
+                    academicYearId,
+                    semesterId,
+                    hNumber: Number(hForm.hNumber) || 1,
+                    code: `H${Number(hForm.hNumber) || 1}`,
+                    title: hForm.title.trim(),
+                    topic: hForm.topic.trim(),
+                    description: hForm.description.trim(),
+                    date: hForm.date,
+                    createdAt: '',
+                  };
+                  const merged = editingH
+                    ? assessments.map((a) => (a.id === editingH.id ? tempItem : a))
+                    : [...assessments, tempItem];
+                  const previewText = buildCompetencyDescription(merged, {}, 85, subject.name);
+                  if (!previewText) return null;
+                  return (
+                    <div className="p-3 bg-blue-50 border border-blue-200 rounded text-xs text-blue-950 space-y-1">
+                      <div className="font-semibold text-[#0D6EFD] flex items-center gap-1.5">
+                        <Sparkles className="w-3.5 h-3.5 shrink-0" />
+                        Pratinjau Capaian Pembelajaran Otomatis
+                      </div>
+                      <p className="leading-relaxed max-h-32 overflow-y-auto pr-1">{previewText}</p>
+                    </div>
+                  );
+                })()}
               </div>
-              <div>
-                <label htmlFor="h-title" className="block text-xs font-semibold text-slate-700 mb-1">
-                  Judul Penilaian
-                </label>
-                <input
-                  id="h-title"
-                  type="text"
-                  value={hForm.title}
-                  onChange={(e) => setHForm((prev) => ({ ...prev, title: e.target.value }))}
-                  placeholder="Contoh: Penilaian Sumatif H4"
-                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded outline-none focus:border-[#0D6EFD]"
-                  required
-                />
-              </div>
-              <div>
-                <label htmlFor="h-topic" className="block text-xs font-semibold text-slate-700 mb-1">
-                  Materi atau Bab yang Dinilai
-                </label>
-                <input
-                  id="h-topic"
-                  type="text"
-                  value={hForm.topic}
-                  onChange={(e) => setHForm((prev) => ({ ...prev, topic: e.target.value }))}
-                  placeholder="Contoh: Bab 4 - Penerapan Materi dalam Kehidupan"
-                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded outline-none focus:border-[#0D6EFD]"
-                  required
-                />
-              </div>
-              <div>
-                <label htmlFor="h-desc" className="block text-xs font-semibold text-slate-700 mb-1">
-                  Deskripsi Materi (opsional)
-                </label>
-                <textarea
-                  id="h-desc"
-                  rows={3}
-                  value={hForm.description}
-                  onChange={(e) => setHForm((prev) => ({ ...prev, description: e.target.value }))}
-                  placeholder="Ringkasan kompetensi yang diujikan pada penilaian H ini..."
-                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded outline-none focus:border-[#0D6EFD]"
-                />
-              </div>
-              <div className="pt-2 flex justify-end gap-2">
+              <div className="px-5 py-3.5 border-t border-slate-200 bg-white flex justify-end gap-2 shrink-0">
                 <button
                   type="button"
                   onClick={() => setHModalOpen(false)}
@@ -1494,6 +1978,146 @@ export const SubjectDetailView: React.FC<SubjectDetailViewProps> = ({
                 className="px-4 py-2 text-sm font-medium bg-red-600 text-white rounded hover:bg-red-700 cursor-pointer"
               >
                 Ya, Hapus
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+      {/* Excel Grade Import Preview & Overwrite Confirmation Modal */}
+      {importPreview && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50">
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Pratinjau Import Nilai Excel"
+            className="bg-white border border-slate-200 rounded-md w-full max-w-5xl max-h-[90vh] flex flex-col shadow-xl"
+          >
+            <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between shrink-0">
+              <div>
+                <h2 className="text-base font-semibold text-slate-900">
+                  Pratinjau Import Nilai Excel — {subject.name} ({classRoom?.name})
+                </h2>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Periksa kecocokan NIS/NISN, validasi nilai, dan konflik data sebelum menyimpan.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setImportPreview(null)}
+                aria-label="Tutup pratinjau impor"
+                className="text-slate-400 hover:text-slate-700 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="overflow-y-auto p-5 space-y-4">
+              {/* Summary Bar */}
+              <div className="flex flex-wrap gap-3 text-xs">
+                <span className="px-3 py-1.5 rounded bg-emerald-50 border border-emerald-200 text-emerald-800 font-semibold">
+                  Baris Valid: {importPreview.validCount}
+                </span>
+                <span className="px-3 py-1.5 rounded bg-red-50 border border-red-200 text-red-700 font-semibold">
+                  Baris Gagal / Error: {importPreview.errorCount}
+                </span>
+                <span className="px-3 py-1.5 rounded bg-amber-50 border border-amber-200 text-amber-800 font-semibold">
+                  Akan Menimpa Nilai Lama: {importPreview.conflictCount}
+                </span>
+              </div>
+
+              {importPreview.globalErrors.length > 0 && (
+                <div className="p-3 bg-red-50 border border-red-200 rounded text-xs text-red-800 space-y-1">
+                  {importPreview.globalErrors.map((err, i) => (
+                    <div key={i} className="font-medium">{err}</div>
+                  ))}
+                </div>
+              )}
+
+              <div className="overflow-x-auto border border-slate-200 rounded">
+                <table className="w-full text-xs text-left">
+                  <thead className="bg-slate-50 border-b border-slate-200 font-semibold text-slate-700">
+                    <tr>
+                      <th className="py-2 px-2 text-center">Baris</th>
+                      <th className="py-2 px-2">NIS/NISN</th>
+                      <th className="py-2 px-2 min-w-[160px]">Nama Siswa</th>
+                      {importPreview.hNumbersFound.slice(0, 10).map((n) => (
+                        <th key={n} className="py-2 px-1.5 text-center">H{n}</th>
+                      ))}
+                      <th className="py-2 px-2 text-center">PTS</th>
+                      <th className="py-2 px-2 text-center">PAS</th>
+                      <th className="py-2 px-2 text-center bg-blue-50 text-blue-900">Akhir</th>
+                      <th className="py-2 px-2 min-w-[200px]">Status / Keterangan</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-200">
+                    {importPreview.rows.map((r) => (
+                      <tr key={r.rowNumber} className={!r.isValid ? 'bg-red-50/60' : r.hasConflict ? 'bg-amber-50/50' : ''}>
+                        <td className="py-2 px-2 text-center tabular-nums">{r.rowNumber}</td>
+                        <td className="py-2 px-2 tabular-nums whitespace-nowrap">{r.nisNisnDisplay}</td>
+                        <td className="py-2 px-2 font-medium text-slate-900">{r.studentName}</td>
+                        {importPreview.hNumbersFound.slice(0, 10).map((n) => (
+                          <td key={n} className="py-2 px-1.5 text-center tabular-nums">
+                            {r.hScores[n] !== null && r.hScores[n] !== undefined ? r.hScores[n] : '-'}
+                          </td>
+                        ))}
+                        <td className="py-2 px-2 text-center tabular-nums">{r.ptsScore ?? '-'}</td>
+                        <td className="py-2 px-2 text-center tabular-nums">{r.sasScore ?? '-'}</td>
+                        <td className="py-2 px-2 text-center font-bold tabular-nums bg-blue-50/40">
+                          {r.previewFinalScore ?? '-'}
+                        </td>
+                        <td className="py-2 px-2">
+                          {!r.isValid ? (
+                            <div className="text-red-700 font-medium">{r.errors.join(' ')}</div>
+                          ) : r.hasConflict ? (
+                            <div className="text-amber-800">
+                              Menimpa: {r.conflictFields.slice(0, 4).join(', ')}
+                              {r.conflictFields.length > 4 ? ', dst.' : ''}
+                            </div>
+                          ) : (
+                            <span className="text-emerald-700 font-medium">Siap disimpan</span>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+
+              {importPreview.conflictCount > 0 && (
+                <label className="flex items-start gap-2.5 p-3 bg-amber-50 border border-amber-300 rounded text-xs text-amber-950 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={importConfirmOverwrite}
+                    onChange={(e) => setImportConfirmOverwrite(e.target.checked)}
+                    className="w-4 h-4 accent-amber-600 mt-0.5 shrink-0"
+                  />
+                  <span>
+                    <strong>Konfirmasi Penimpaan:</strong> Saya mengerti dan setuju menimpa nilai siswa yang sudah ada ({importPreview.conflictCount} siswa) dengan data dari file Excel ini.
+                  </span>
+                </label>
+              )}
+            </div>
+
+            <div className="px-5 py-3.5 border-t border-slate-200 flex justify-end gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => setImportPreview(null)}
+                className="px-4 py-2 text-xs font-medium text-slate-700 border border-slate-300 rounded hover:bg-slate-50 cursor-pointer"
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                disabled={
+                  importing ||
+                  Boolean(importPreview.metadataMismatch) ||
+                  importPreview.validCount === 0 ||
+                  (importPreview.conflictCount > 0 && !importConfirmOverwrite)
+                }
+                onClick={handleConfirmImportExcel}
+                className="px-4 py-2 text-xs font-semibold bg-[#0E7C3A] hover:bg-[#0B6630] disabled:bg-slate-300 disabled:cursor-not-allowed text-white rounded cursor-pointer"
+              >
+                {importing ? 'Menyimpan...' : `Simpan Hasil Impor (${importPreview.validCount} Baris)`}
               </button>
             </div>
           </div>

@@ -514,7 +514,7 @@ export const Layout: React.FC<LayoutProps> = ({
         </header>
 
         {/* Page Viewport */}
-        <main className="flex-1 p-4 lg:p-6 max-w-[1440px] w-full mx-auto">
+        <main className="flex-1 p-4 lg:p-6 max-w-[1440px] w-full mx-auto print-reset-layout">
           {storageMode === 'local' && !localBannerDismissed && (
             <div
               role="note"

@@ -5,10 +5,18 @@ import {
   FileText,
   Printer,
   Loader2,
+  ShieldAlert,
 } from 'lucide-react';
-import type { ERaporDatabase, InstitutionSettings } from '../types';
+import type { ERaporDatabase, InstitutionSettings, SafeUser } from '../types';
 import { PKBM_LOGO_PATH } from '../services/seedData';
 import { formatBirthInfo, formatIndonesianDate } from '../utils/grading';
+import {
+  ACCESS_DENIED_MESSAGE,
+  canUserAccessClass,
+  getAllowedClassIdsForUser,
+  getAuthorizedClasses,
+} from '../utils/access';
+import { exportAllClassesGradesExcel } from '../utils/gradeExcel';
 import {
   buildStudentReportBundle,
   downloadLeggerPdf,
@@ -21,6 +29,7 @@ type PrintMode = 'sampul' | 'identitas' | 'nilai' | 'lengkap' | 'rekap' | 'legge
 
 interface ReportCardViewProps {
   db: ERaporDatabase;
+  user: SafeUser;
   academicYearId: string;
   semesterId: string;
   onToast: (type: 'success' | 'error' | 'info', text: string) => void;
@@ -29,8 +38,9 @@ interface ReportCardViewProps {
 const DiagonalTextWatermark: React.FC<{ text: string }> = ({ text }) => {
   const label = (text || 'PKBM AN-NUR').toUpperCase().trim();
   const unit = ` * ${label}`;
-  const line = unit.repeat(18);
-  const rows = Array.from({ length: 34 }, (_, idx) => idx);
+  const line = unit.repeat(24);
+  // 40 rows distributed evenly across the 540mm square (~13.8mm spacing) keeps text crisp & fills all 4 corners
+  const rows = Array.from({ length: 40 }, (_, idx) => idx);
   return (
     <div className="report-watermark-tiled" aria-hidden="true">
       {rows.map((idx) => (
@@ -133,12 +143,22 @@ const StudentMetaHeader: React.FC<{
 
 export const ReportCardView: React.FC<ReportCardViewProps> = ({
   db,
+  user,
   academicYearId: initialYearId,
   semesterId: initialSemId,
   onToast,
 }) => {
   const settings = db.institution_settings;
-  const [classId, setClassId] = useState(db.classes[0]?.id || '');
+  const authorizedClasses = useMemo(
+    () => getAuthorizedClasses(user, db.classes, db.subjects, db.teacher_assignments),
+    [user, db.classes, db.subjects, db.teacher_assignments]
+  );
+  const allowedClassIds = useMemo(
+    () => getAllowedClassIdsForUser(user, db.classes, db.subjects, db.teacher_assignments),
+    [user, db.classes, db.subjects, db.teacher_assignments]
+  );
+
+  const [classId, setClassId] = useState(authorizedClasses[0]?.id || '');
   const [yearId, setYearId] = useState(initialYearId);
   const [semId, setSemId] = useState(initialSemId);
   const [scope, setScope] = useState<'single' | 'all'>('single');
@@ -148,13 +168,22 @@ export const ReportCardView: React.FC<ReportCardViewProps> = ({
   const [loading, setLoading] = useState(false);
   const [downloading, setDownloading] = useState(false);
 
-  const classRoom = db.classes.find((c) => c.id === classId) || db.classes[0];
+  useEffect(() => {
+    if (authorizedClasses.length > 0 && !authorizedClasses.some((c) => c.id === classId)) {
+      setClassId(authorizedClasses[0].id);
+    }
+  }, [authorizedClasses, classId]);
+
+  const isClassAllowed = !classId || canUserAccessClass(user, classId, db.classes, db.subjects, db.teacher_assignments);
+  const classRoom = authorizedClasses.find((c) => c.id === classId) || authorizedClasses[0];
   const classStudents = useMemo(
     () =>
-      db.students
-        .filter((s) => s.classId === classId && s.isActive)
-        .sort((a, b) => a.fullName.localeCompare(b.fullName, 'id')),
-    [db.students, classId]
+      isClassAllowed
+        ? db.students
+            .filter((s) => s.classId === classId && s.isActive)
+            .sort((a, b) => a.fullName.localeCompare(b.fullName, 'id'))
+        : [],
+    [db.students, classId, isClassAllowed]
   );
 
   const classSubjects = useMemo(
@@ -237,8 +266,22 @@ export const ReportCardView: React.FC<ReportCardViewProps> = ({
     onToast('success', 'Legger Excel (.xlsx) berhasil diunduh.');
   };
 
+  const handleDownloadAllGradesExcel = () => {
+    exportAllClassesGradesExcel(db, semId, allowedClassIds);
+    onToast(
+      'success',
+      user.role === 'operator'
+        ? 'Rekap nilai seluruh kelas berhasil diekspor ke Excel.'
+        : 'Rekap nilai kelas yang diampu berhasil diekspor ke Excel.'
+    );
+  };
+
   const marginStyle = { padding: `${settings.marginMm || 14}mm` };
   const paperClass = settings.paperSize === 'F4' ? 'paper-f4' : '';
+  const dynamicPageSizeRule =
+    settings.paperSize === 'F4'
+      ? '@page { size: 215mm 330mm; margin: 0; }'
+      : '@page { size: A4 portrait; margin: 0; }';
   const issuedDateLine = `${settings.reportDateCity || settings.city}, ${formatIndonesianDate(settings.reportDate)}`;
 
   const showP1 = mode === 'sampul' || mode === 'lengkap';
@@ -247,8 +290,21 @@ export const ReportCardView: React.FC<ReportCardViewProps> = ({
   const showP4 = mode === 'nilai' || mode === 'lengkap';
   const showP5 = mode === 'rekap' || mode === 'lengkap';
 
+  if (user.role !== 'operator' && (authorizedClasses.length === 0 || !isClassAllowed)) {
+    return (
+      <div className="bg-white border border-red-200 rounded-md p-8 text-center space-y-3">
+        <ShieldAlert className="w-10 h-10 text-red-600 mx-auto" />
+        <h1 className="text-base font-bold text-red-700">{ACCESS_DENIED_MESSAGE}</h1>
+        <p className="text-sm text-slate-600">
+          Akun guru Anda belum memiliki penugasan kelas atau tidak berhak mengakses rapor kelas tersebut. Hubungi Operator PKBM AN-NUR.
+        </p>
+      </div>
+    );
+  }
+
   return (
     <div className="space-y-4">
+      <style>{`@media print { ${dynamicPageSizeRule} }`}</style>
       {/* Control Toolbar (hidden when printing) */}
       <div className="bg-white border border-slate-200 rounded-md p-5 space-y-4 no-print">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
@@ -286,6 +342,15 @@ export const ReportCardView: React.FC<ReportCardViewProps> = ({
               <FileSpreadsheet className="w-4 h-4" />
               Legger Excel
             </button>
+            <button
+              type="button"
+              onClick={handleDownloadAllGradesExcel}
+              disabled={authorizedClasses.length === 0}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 disabled:opacity-50 rounded cursor-pointer whitespace-nowrap"
+            >
+              <FileSpreadsheet className="w-4 h-4" />
+              {user.role === 'operator' ? 'Ekspor Nilai Semua Kelas' : 'Ekspor Nilai Kelas'}
+            </button>
           </div>
         </div>
 
@@ -294,7 +359,7 @@ export const ReportCardView: React.FC<ReportCardViewProps> = ({
           <div>
             <label className="block text-[11px] font-semibold text-slate-600 mb-1">Kelas</label>
             <select value={classId} onChange={(e) => setClassId(e.target.value)} className="w-full px-3 py-2 text-sm border border-slate-300 rounded bg-white">
-              {db.classes.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+              {authorizedClasses.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
             </select>
           </div>
           <div>
@@ -429,13 +494,13 @@ export const ReportCardView: React.FC<ReportCardViewProps> = ({
                       <DiagonalTextWatermark text={settings.institutionName} />
                     )}
 
-                    <div className="report-content-layer flex flex-col items-center justify-between flex-1 text-center py-6">
+                    <div className="report-content-layer flex flex-col items-center justify-between flex-1 h-full text-center py-2">
                       {/* Top Header */}
                       <div className="flex flex-col items-center">
                         <img
                           src={settings.leftLogoUrl || PKBM_LOGO_PATH}
                           alt={`Logo ${settings.institutionName}`}
-                          className="w-[100px] h-[100px] object-contain mb-3"
+                          className="w-[82px] h-[82px] object-contain mb-2"
                         />
                         <div className="text-[11pt] font-bold uppercase tracking-wide">
                           {settings.ministryLine}
@@ -443,14 +508,14 @@ export const ReportCardView: React.FC<ReportCardViewProps> = ({
                       </div>
 
                       {/* Title */}
-                      <div className="my-4 space-y-1.5">
-                        <div className="text-[17pt] font-bold uppercase tracking-wide">
+                      <div className="my-2 space-y-1">
+                        <div className="text-[16pt] font-bold uppercase tracking-wide leading-snug">
                           LAPORAN HASIL BELAJAR
                         </div>
-                        <div className="text-[16pt] font-bold uppercase tracking-wide">
+                        <div className="text-[15pt] font-bold uppercase tracking-wide leading-snug">
                           {settings.programTitle}
                         </div>
-                        <div className="text-[16pt] font-bold uppercase">
+                        <div className="text-[15pt] font-bold uppercase leading-snug">
                           ({settings.institutionName})
                         </div>
                       </div>
@@ -459,15 +524,15 @@ export const ReportCardView: React.FC<ReportCardViewProps> = ({
                       <img
                         src={settings.coverLogoUrl || PKBM_LOGO_PATH}
                         alt={`Lambang ${settings.institutionName}`}
-                        className="w-[210px] h-[210px] object-contain my-4"
+                        className="w-[184px] h-[184px] object-contain my-2"
                       />
 
                       {/* Student Identity Block */}
-                      <div className="w-full max-w-[520px] text-left my-4">
-                        <table className="w-full text-[12pt] font-bold leading-[2]">
+                      <div className="w-full max-w-[500px] text-left my-2">
+                        <table className="w-full text-[11.5pt] font-bold leading-[1.9]">
                           <tbody>
                             <tr>
-                              <td className="w-[140px]">NAMA</td>
+                              <td className="w-[130px]">NAMA</td>
                               <td className="w-[18px]">:</td>
                               <td className="uppercase">{bundle.student.fullName}</td>
                             </tr>
@@ -486,11 +551,11 @@ export const ReportCardView: React.FC<ReportCardViewProps> = ({
                       </div>
 
                       {/* Bottom Institution Block */}
-                      <div className="space-y-0.5 text-[12.5pt] font-bold uppercase pt-4">
-                        <div className="text-[14pt]">{settings.institutionName}</div>
+                      <div className="space-y-0.5 text-[12pt] font-bold uppercase pt-2">
+                        <div className="text-[13.5pt]">{settings.institutionName}</div>
                         <div>{settings.city}</div>
                         <div>PROVINSI {settings.province}</div>
-                        <div className="text-[10pt] font-normal normal-case pt-2 text-slate-600">
+                        <div className="text-[9.5pt] font-normal normal-case pt-1.5 text-slate-600">
                           Semester {bundle.semesterLabel} · Tahun Ajaran {bundle.academicYearLabel}
                         </div>
                       </div>

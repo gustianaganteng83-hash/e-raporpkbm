@@ -150,7 +150,7 @@ export async function buildStudentReportBundle(
 
     const competency =
       sas?.description?.trim() ||
-      buildCompetencyDescription(assessments, scoreMap, finalScore) ||
+      buildCompetencyDescription(assessments, scoreMap, finalScore, subj.name) ||
       '';
 
     return {
@@ -302,19 +302,33 @@ function drawPdfWatermark(
   const pageWidth = pdf.internal.pageSize.getWidth();
   const pageHeight = pdf.internal.pageSize.getHeight();
   const label = (settings.institutionName || 'PKBM AN-NUR').toUpperCase().trim();
-  const stripText = ` * ${label}`.repeat(14);
+  const stripText = ` * ${label}`.repeat(20);
 
   pdf.saveGraphicsState();
   pdf.setFont('times', 'normal');
   pdf.setFontSize(9.5);
-  pdf.setTextColor(224, 236, 224);
+  // Crisp soft sage-green so "PKBM AN-NUR" reads clearly without overpowering report text
+  pdf.setTextColor(186, 214, 189);
 
-  // Uniform 42-degree upward-right diagonal stripes spanning the entire sheet
-  const stepY = 19;
-  for (let i = -8; i <= 26; i++) {
-    const startX = i % 2 === 0 ? -36 : -20;
-    const startY = i * stepY;
-    pdf.text(stripText, startX, startY, { angle: 42 });
+  // Use true parallel 42-degree lines: stagger ONLY along the line vector (cos θ, -sin θ)
+  // so perpendicular spacing stays uniform (~13.4mm) and lines never overlap each other.
+  const angleDeg = 42;
+  const rad = (angleDeg * Math.PI) / 180;
+  const cosA = Math.cos(rad);
+  const sinA = Math.sin(rad);
+  const tanA = Math.tan(rad);
+
+  const baseX = -100;
+  const stepY = 18;
+  const maxBaseY = pageHeight + (pageWidth - baseX) * tanA + 20;
+
+  let rowIdx = 0;
+  for (let baseY = 0; baseY <= maxBaseY; baseY += stepY) {
+    const alongOffset = rowIdx % 2 === 1 ? -16 : 0;
+    const startX = baseX + alongOffset * cosA;
+    const startY = baseY - alongOffset * sinA;
+    pdf.text(stripText, startX, startY, { angle: angleDeg });
+    rowIdx++;
   }
 
   if (includeCenterLogo && centerLogo) {
@@ -393,6 +407,9 @@ export async function downloadReportCardPdf(
       pdf.setFontSize(11.5);
       pdf.text((settings.city || '').toUpperCase(), pageWidth / 2, pageHeight - 33, { align: 'center' });
       pdf.text(`PROVINSI ${(settings.province || '').toUpperCase()}`, pageWidth / 2, pageHeight - 26, { align: 'center' });
+      pdf.setFont('times', 'normal');
+      pdf.setFontSize(9.5);
+      pdf.text(`Semester ${bundle.semesterLabel} · Tahun Ajaran ${bundle.academicYearLabel}`, pageWidth / 2, pageHeight - 17, { align: 'center' });
     }
 
     // Page 2: Identitas Peserta Didik

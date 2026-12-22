@@ -11,6 +11,7 @@ export interface UserAccount {
   isActive: boolean;
   phone: string;
   homeroomClassId: string;
+  assignedClassIds?: string[];
   createdAt: string;
   updatedAt: string;
 }
@@ -136,6 +137,7 @@ export interface SasScore {
   semesterId: string;
   studentId: string;
   score: number | null;
+  ptsScore?: number | null;
   note: string;
   description: string;
   updatedAt: string;

@@ -7,6 +7,7 @@ import type {
   SafeUser,
 } from '../types';
 import { generateId } from '../utils/crypto';
+import { getAuthorizedClasses } from '../utils/access';
 
 interface ExtracurricularViewProps {
   db: ERaporDatabase;
@@ -41,16 +42,20 @@ export const ExtracurricularView: React.FC<ExtracurricularViewProps> = ({
   onToast,
 }) => {
   const isOperator = user.role === 'operator';
-  const [classFilter, setClassFilter] = useState(db.classes[0]?.id || '');
+  const authorizedClasses = useMemo(
+    () => getAuthorizedClasses(user, db.classes, db.subjects, db.teacher_assignments),
+    [user, db.classes, db.subjects, db.teacher_assignments]
+  );
+  const [classFilter, setClassFilter] = useState(authorizedClasses[0]?.id || '');
   const [newFormOpen, setNewFormOpen] = useState(false);
   const [editingExtra, setEditingExtra] = useState<Extracurricular | null>(null);
   const [extraForm, setExtraForm] = useState({ name: '', coachName: '', description: '' });
 
   useEffect(() => {
-    if (!db.classes.some((c) => c.id === classFilter)) {
-      setClassFilter(db.classes[0]?.id || '');
+    if (!authorizedClasses.some((c) => c.id === classFilter)) {
+      setClassFilter(authorizedClasses[0]?.id || '');
     }
-  }, [db.classes, classFilter]);
+  }, [authorizedClasses, classFilter]);
 
   const activeExtra = selectedExtraId
     ? db.extracurricular.find((e) => e.id === selectedExtraId)
@@ -363,7 +368,7 @@ export const ExtracurricularView: React.FC<ExtracurricularViewProps> = ({
             Pembina: {activeExtra.coachName || '-'} · {activeExtra.description || 'Centang siswa peserta dan isi predikat/nilai.'}
           </p>
         </div>
-        {db.classes.length > 0 && (
+        {authorizedClasses.length > 0 && (
           <select
             value={classFilter}
             onChange={(e) => {
@@ -372,7 +377,7 @@ export const ExtracurricularView: React.FC<ExtracurricularViewProps> = ({
             }}
             className="px-3 py-2 text-sm border border-slate-300 rounded bg-white outline-none focus:border-[#0D6EFD] cursor-pointer"
           >
-            {db.classes.map((c) => (
+            {authorizedClasses.map((c) => (
               <option key={c.id} value={c.id}>
                 {c.name}
               </option>

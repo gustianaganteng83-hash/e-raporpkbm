@@ -22,8 +22,8 @@ import {
   localUpsertUser,
   readLocalSession,
   readOrSeedLocalDb,
-  stripUserSecrets,
 } from './localDb';
+import { filterDatabaseForUser } from '../utils/access';
 import {
   bootstrapAdminInFirebase,
   clearFirestoreCacheAndSignOut,
@@ -405,7 +405,7 @@ export async function restoreSessionFromServer(): Promise<{
           semesterId,
           storageMode: 'local',
         },
-        database: stripUserSecrets(localDb),
+        database: filterDatabaseForUser(localDb, safeUser) as ERaporDatabase,
       };
     } catch {
       return null;

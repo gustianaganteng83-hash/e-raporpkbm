@@ -1,5 +1,10 @@
 import type { ERaporDatabase, SafeUser, UserAccount } from '../types';
 import { hashPassword, verifyPassword } from '../utils/crypto';
+import {
+  filterDatabaseForUser,
+  normalizeAssignedClassIds,
+  validateAndMergeScopedWrite,
+} from '../utils/access';
 import { createSeedDatabase } from './seedData';
 
 const IDB_NAME = 'erapor_pkbm_annur_db';
@@ -200,7 +205,7 @@ export async function localLogin(params: {
     user: safeUser,
     academicYearId: activeYearId,
     semesterId: activeSemId,
-    database: stripUserSecrets(db),
+    database: filterDatabaseForUser(db, safeUser) as ERaporDatabase,
   };
 }
 
@@ -229,9 +234,13 @@ export async function localSaveCollection<K extends keyof ERaporDatabase>(
     if (operatorOnly.has(String(collectionName)) && user.role !== 'operator') {
       throw new Error('Hanya Operator yang memiliki izin mengubah pengaturan ini.');
     }
+    const checked = validateAndMergeScopedWrite(db, user, String(collectionName), data);
+    if (!checked.ok) {
+      throw new Error(checked.error);
+    }
     const nextDb = {
       ...db,
-      [collectionName]: data,
+      [collectionName]: checked.value,
     };
     await idbSet(DB_KEY, nextDb);
   });
@@ -269,6 +278,8 @@ export async function localUpsertUser(
         throw new Error('Password awal minimal 6 karakter.');
       }
       const hashed = await hashPassword(password);
+      const homeroomClassId = (userInput.homeroomClassId || '').trim();
+      const assignedClassIds = normalizeAssignedClassIds(userInput.assignedClassIds, homeroomClassId);
       nextUsers.push({
         id: userInput.id,
         username: cleanUsername,
@@ -277,7 +288,8 @@ export async function localUpsertUser(
         role: userInput.role === 'operator' ? 'operator' : 'guru',
         isActive: Boolean(userInput.isActive ?? true),
         phone: (userInput.phone || '').trim(),
-        homeroomClassId: (userInput.homeroomClassId || '').trim(),
+        homeroomClassId,
+        assignedClassIds,
         passwordHash: hashed.hash,
         passwordSalt: hashed.salt,
         createdAt: now,
@@ -295,6 +307,11 @@ export async function localUpsertUser(
         passwordHash = hashed.hash;
         passwordSalt = hashed.salt;
       }
+      const homeroomClassId = (userInput.homeroomClassId || '').trim();
+      const assignedClassIds = normalizeAssignedClassIds(
+        Array.isArray(userInput.assignedClassIds) ? userInput.assignedClassIds : existing.assignedClassIds,
+        homeroomClassId
+      );
       nextUsers[idx] = {
         ...existing,
         username: cleanUsername,
@@ -303,7 +320,8 @@ export async function localUpsertUser(
         role: userInput.role === 'operator' ? 'operator' : 'guru',
         isActive: Boolean(userInput.isActive ?? true),
         phone: (userInput.phone || '').trim(),
-        homeroomClassId: (userInput.homeroomClassId || '').trim(),
+        homeroomClassId,
+        assignedClassIds,
         passwordHash,
         passwordSalt,
         updatedAt: now,

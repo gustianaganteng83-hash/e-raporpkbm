@@ -142,30 +142,37 @@ export function getPredicate(score: number | null): string {
 export function buildCompetencyDescription(
   assessments: SummativeAssessment[],
   studentScoreMap: Record<string, number | null>,
-  finalScore: number | null
+  finalScore: number | null,
+  subjectName?: string
 ): string {
-  const topics = assessments
+  const sortedAssessments = assessments
     .slice()
-    .sort((a, b) => a.hNumber - b.hNumber)
+    .sort((a, b) => a.hNumber - b.hNumber);
+
+  const materials = sortedAssessments
     .map((a) => {
-      const clean = (a.topic || a.title || '').trim();
-      return clean;
+      const topic = (a.topic || a.title || '').trim();
+      const desc = (a.description || '').trim();
+      if (!topic && !desc) return null;
+      return {
+        id: a.id,
+        topic: topic || desc,
+        detail: desc && topic && desc.toLowerCase() !== topic.toLowerCase() ? `${topic} (${desc})` : (topic || desc),
+        score: studentScoreMap[a.id] ?? null,
+      };
     })
-    .filter(Boolean);
+    .filter((m): m is { id: string; topic: string; detail: string; score: number | null } => m !== null);
 
-  if (topics.length === 0 && finalScore === null) return '';
+  // Never fabricate learning outcomes when teacher hasn't entered any material/topic
+  if (materials.length === 0) return '';
 
-  // Find highest & lowest H topics if scores exist
-  const scored = assessments
-    .map((a) => ({
-      topic: (a.topic || a.title || '').trim(),
-      score: studentScoreMap[a.id] ?? null,
-    }))
-    .filter((item) => item.topic && item.score !== null) as { topic: string; score: number }[];
+  const cleanSubject = (subjectName || '').trim();
+  const subjectClause = cleanSubject ? `pada mata pelajaran ${cleanSubject} ` : '';
+  const joinedTopics = materials.map((m) => m.topic).join(', ');
+  const joinedDetails = materials.map((m) => m.detail).join('; ');
 
-  const joined = topics.join(', ');
   if (finalScore === null) {
-    return joined ? `Sedang mempelajari materi ${joined}.` : '';
+    return `Sedang mempelajari materi ${subjectClause}yang meliputi ${joinedTopics}.`;
   }
 
   let levelPhrase = 'cukup baik';
@@ -174,16 +181,48 @@ export function buildCompetencyDescription(
   else if (finalScore >= 70) levelPhrase = 'cukup baik';
   else levelPhrase = 'yang perlu ditingkatkan';
 
+  const scored = materials.filter((item) => item.score !== null) as {
+    id: string;
+    topic: string;
+    detail: string;
+    score: number;
+  }[];
+
   if (scored.length >= 2) {
-    const sorted = scored.slice().sort((a, b) => b.score - a.score);
-    const best = sorted[0];
-    const lowest = sorted[sorted.length - 1];
+    const byScore = scored.slice().sort((a, b) => b.score - a.score);
+    const best = byScore[0];
+    const lowest = byScore[byScore.length - 1];
     if (best.topic !== lowest.topic && best.score - lowest.score >= 8) {
-      return `Menunjukkan penguasaan yang ${levelPhrase} terutama dalam ${best.topic}, serta perlu terus memantapkan pemahaman pada materi ${lowest.topic}.`;
+      return `Menunjukkan penguasaan yang ${levelPhrase} ${subjectClause}terutama dalam materi ${best.detail}, serta perlu terus memantapkan pemahaman pada materi ${lowest.topic}.`;
     }
   }
 
-  return `Menunjukkan penguasaan yang ${levelPhrase} dalam ${joined || 'seluruh materi pembelajaran semester ini'}.`;
+  return `Menunjukkan penguasaan yang ${levelPhrase} ${subjectClause}dalam materi ${joinedDetails}.`;
+}
+
+export function buildSummativeNote(
+  assessment: Pick<SummativeAssessment, 'topic' | 'title' | 'description'> | null | undefined,
+  score: number | null
+): string {
+  if (!assessment || score === null || !Number.isFinite(score)) return '';
+
+  const topic = (assessment.topic || '').trim().replace(/\.+$/, '').trim();
+  const title = (assessment.title || '').trim().replace(/\.+$/, '').trim();
+  const desc = (assessment.description || '').trim().replace(/\.+$/, '').trim();
+  const primary = topic || title;
+
+  // Never fabricate material text when teacher hasn't entered any material/description
+  if (!primary && !desc) return '';
+
+  const material =
+    primary && desc && desc.toLowerCase() !== primary.toLowerCase()
+      ? `${primary} (${desc})`
+      : primary || desc;
+
+  if (score >= 90) return `Sangat baik dalam ${material}.`;
+  if (score >= 80) return `Baik dalam ${material}.`;
+  if (score >= 70) return `Cukup baik dalam ${material}.`;
+  return `Perlu bimbingan dalam ${material}.`;
 }
 
 export function computeSubjectGradeSummaries(params: {

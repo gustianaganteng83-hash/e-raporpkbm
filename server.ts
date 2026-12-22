@@ -4,6 +4,12 @@ import path from 'path';
 import crypto from 'crypto';
 import dotenv from 'dotenv';
 import { createServer as createViteServer } from 'vite';
+import {
+  ACCESS_DENIED_MESSAGE,
+  filterDatabaseForUser,
+  normalizeAssignedClassIds,
+  validateAndMergeScopedWrite,
+} from './src/utils/access.ts';
 
 dotenv.config();
 
@@ -429,7 +435,7 @@ async function startServer() {
     res.json({ ok: true });
   });
 
-  // Fetch full DB (sanitized, without password hashes) for authenticated staff
+  // Fetch DB scoped strictly by account role & assigned classes (sanitized, without password hashes)
   app.get('/api/db', (req, res) => {
     const sess = getAuthenticatedSession(req);
     if (!sess) {
@@ -441,7 +447,12 @@ async function startServer() {
       res.status(404).json({ error: 'Database belum dibuat.' });
       return;
     }
-    res.json(stripSecretsFromDb(db));
+    const actor = Array.isArray(db.users) ? db.users.find((u: any) => u.id === sess.userId) : null;
+    if (!actor || !actor.isActive) {
+      res.status(401).json({ error: 'Akun tidak aktif.' });
+      return;
+    }
+    res.json(filterDatabaseForUser(db, actor));
   });
 
   // Create or update user account (Operator only)
@@ -479,6 +490,8 @@ async function startServer() {
         return;
       }
       const { salt, hash } = scryptHashPassword(pass);
+      const homeroomClassId = String(user.homeroomClassId || '').trim();
+      const assignedClassIds = normalizeAssignedClassIds(user.assignedClassIds, homeroomClassId);
       db.users.push({
         id: user.id,
         username: cleanUsername,
@@ -487,7 +500,8 @@ async function startServer() {
         role: user.role === 'operator' ? 'operator' : 'guru',
         isActive: Boolean(user.isActive ?? true),
         phone: String(user.phone || '').trim(),
-        homeroomClassId: String(user.homeroomClassId || ''),
+        homeroomClassId,
+        assignedClassIds,
         passwordHash: hash,
         passwordSalt: salt,
         hashAlgo: 'scrypt',
@@ -509,6 +523,11 @@ async function startServer() {
         passwordSalt = hashed.salt;
         hashAlgo = 'scrypt';
       }
+      const homeroomClassId = String(user.homeroomClassId || '').trim();
+      const assignedClassIds = normalizeAssignedClassIds(
+        Array.isArray(user.assignedClassIds) ? user.assignedClassIds : existing.assignedClassIds,
+        homeroomClassId
+      );
       db.users[idx] = {
         ...existing,
         username: cleanUsername,
@@ -517,7 +536,8 @@ async function startServer() {
         role: user.role === 'operator' ? 'operator' : 'guru',
         isActive: Boolean(user.isActive ?? true),
         phone: String(user.phone || '').trim(),
-        homeroomClassId: String(user.homeroomClassId || ''),
+        homeroomClassId,
+        assignedClassIds,
         passwordHash,
         passwordSalt,
         hashAlgo,
@@ -608,14 +628,23 @@ async function startServer() {
       return;
     }
 
-    const value = req.body?.data;
-    if (collection === 'institution_settings') {
-      db.institution_settings = value;
-    } else if (Array.isArray(value)) {
-      db[collection] = value;
-    } else {
-      res.status(400).json({ error: 'Format data tidak valid.' });
+    const actor = Array.isArray(db.users) ? db.users.find((u: any) => u.id === sess.userId) : null;
+    if (!actor || !actor.isActive) {
+      res.status(401).json({ error: 'Akun tidak aktif.' });
       return;
+    }
+
+    const value = req.body?.data;
+    const checked = validateAndMergeScopedWrite(db, actor, collection, value);
+    if (!checked.ok) {
+      res.status(checked.status).json({ error: checked.error || ACCESS_DENIED_MESSAGE });
+      return;
+    }
+
+    if (collection === 'institution_settings') {
+      db.institution_settings = checked.value;
+    } else {
+      db[collection] = checked.value;
     }
 
     writeDbFile(db);

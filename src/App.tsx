@@ -608,6 +608,7 @@ export default function App() {
           {route.page === 'report_cards' && (
             <ReportCardView
               db={db}
+              user={session.user}
               academicYearId={session.academicYearId}
               semesterId={session.semesterId}
               onToast={pushToast}
